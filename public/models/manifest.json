@@ -1,0 +1,10 @@
+{
+  "hero": "xbot.glb",
+  "characters": ["xbot.glb"],
+  "cars": {
+    "sport": "ferrari.glb",
+    "suv": { "f": "milktruck.glb", "forward": "+z" },
+    "kei": { "f": "toycar.glb", "forward": "-z" }
+  },
+  "carPool": []
+}

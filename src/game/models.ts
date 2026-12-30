@@ -92,9 +92,10 @@ export function makeHuman(o: Outfit): Human {
 /* ============================ VEHICLES ============================ */
 export type CarKind = 'sedan' | 'sport' | 'suv' | 'taxi' | 'police' | 'kei';
 export type CarModel = {
-  root: THREE.Group; chassis: THREE.Group; wheels: THREE.Group[]; driver: THREE.Mesh; cabin: THREE.Group;
-  interior: THREE.Group; wheelRim: THREE.Mesh; tail: THREE.MeshBasicMaterial; bar?: THREE.MeshBasicMaterial[]; ink: THREE.Mesh;
+  root: THREE.Group; chassis: THREE.Group; wheels: THREE.Group[]; driver?: THREE.Mesh; cabin?: THREE.Group;
+  interior?: THREE.Group; wheelRim?: THREE.Mesh; tail?: THREE.MeshBasicMaterial; bar?: THREE.MeshBasicMaterial[]; ink?: THREE.Mesh;
   setPaint: (c: string) => void;
+  spinWheels?: (rot: number, steer: number) => void;
 };
 const tyre = merge([
   paint(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 18).rotateZ(Math.PI / 2), '#2b2536'),
@@ -211,4 +212,22 @@ export function makeCar(kind: CarKind, color: string): CarModel {
   root.userData.eye = eye;
   if (kei) root.scale.setScalar(0.9);
   return { root, chassis, wheels, driver, cabin, interior, wheelRim, tail, bar, ink, setPaint };
+}
+
+/** Big stylised sword carried on the hero's back (reference-pic style). */
+export function makeSword(): THREE.Group {
+  const g = new THREE.Group();
+  const part = (geo: THREE.BufferGeometry, col: string) => {
+    const m = new THREE.Mesh(paint(geo, col), plainMat);
+    m.castShadow = true;
+    g.add(m);
+    return m;
+  };
+  part(new THREE.BoxGeometry(0.085, 1.05, 0.022).translate(0, 0.62, 0), '#cfd6de');
+  const tip = part(new THREE.ConeGeometry(0.06, 0.22, 4).scale(1, 1, 0.28).translate(0, 1.24, 0), '#cfd6de');
+  tip.rotation.y = Math.PI / 4;
+  part(new THREE.BoxGeometry(0.26, 0.05, 0.07).translate(0, 0.06, 0), '#e6a54f');
+  part(new THREE.CylinderGeometry(0.028, 0.032, 0.26, 8).translate(0, -0.1, 0), '#5b3b2e');
+  part(new THREE.SphereGeometry(0.045, 8, 6).translate(0, -0.26, 0), '#e6a54f');
+  return g;
 }

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { BLOCK_HALF, BRIDGE_END, BRIDGE_Z, EDGE, HALF, N, PITCH, blockPos, buildCity, nodePos } from './city';
 import type { Box, City, SignalState } from './city';
-import { makeCar, makeHuman, randomOutfit } from './models';
+import { makeCar, makeHuman, makeSword, randomOutfit } from './models';
+import { AssetLibrary, loadManifest } from './assets';
 import type { CarKind, CarModel, Human } from './models';
 import { Sound } from './sound';
 
@@ -42,14 +43,14 @@ function loadBest() {
   } catch { return 0; }
 }
 const SPRAY = { x: 332, z: BRIDGE_Z, r: 5.5, cost: 150 };
-const TOD_NAMES = ['Sunset', 'Day', 'Night'];
+const TOD_NAMES = ['Day', 'Sunset', 'Night'];
 type TodMode = {
   top: string; mid: string; bot: string; sunDir: [number, number, number]; sunCol: string; cloud: string; shade: string;
   fog: string; fogNear: number; fogFar: number; sun: string; sunInt: number; hemiSky: string; hemiGround: string; hemiInt: number; night: number;
 };
 const TODS: TodMode[] = [
-  { top: '#3d5a99', mid: '#b98bb4', bot: '#fb9e6e', sunDir: [-0.62, 0.42, -0.55], sunCol: '#ffd9a0', cloud: '#ffc4a3', shade: '#e8907c', fog: '#eeb092', fogNear: 110, fogFar: 950, sun: '#ffdcae', sunInt: 3.1, hemiSky: '#dccbf5', hemiGround: '#c98a78', hemiInt: 2.35, night: 0 },
   { top: '#2f7fe0', mid: '#7ec8f7', bot: '#ffe3b8', sunDir: [-0.45, 0.8, -0.3], sunCol: '#fff3d0', cloud: '#ffffff', shade: '#bcd9ff', fog: '#bfe3f5', fogNear: 170, fogFar: 1150, sun: '#fff2d8', sunInt: 3.4, hemiSky: '#cfe8ff', hemiGround: '#e8c9a8', hemiInt: 2.2, night: 0 },
+  { top: '#3d5a99', mid: '#b98bb4', bot: '#fb9e6e', sunDir: [-0.62, 0.42, -0.55], sunCol: '#ffd9a0', cloud: '#ffc4a3', shade: '#e8907c', fog: '#eeb092', fogNear: 110, fogFar: 950, sun: '#ffdcae', sunInt: 3.1, hemiSky: '#dccbf5', hemiGround: '#c98a78', hemiInt: 2.35, night: 0 },
   { top: '#141b38', mid: '#2c3060', bot: '#7a5a8a', sunDir: [0.45, 0.62, 0.35], sunCol: '#dfe8ff', cloud: '#3a4066', shade: '#232847', fog: '#2c2c4e', fogNear: 75, fogFar: 720, sun: '#9db4ff', sunInt: 1.15, hemiSky: '#5a6fb0', hemiGround: '#3a3050', hemiInt: 1.2, night: 1 },
 ];
 
@@ -57,9 +58,10 @@ export class Game {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private cam = new THREE.PerspectiveCamera(62, 1, 0.12, 1500);
-  private sun = new THREE.DirectionalLight('#ffdcae', 3.1);
-  private hemi = new THREE.HemisphereLight('#dccbf5', '#c98a78', 2.35);
+  private sun = new THREE.DirectionalLight('#fff2d8', 3.4);
+  private hemi = new THREE.HemisphereLight('#cfe8ff', '#e8c9a8', 2.2);
   private city: City;
+  private lib: AssetLibrary | null = null;
   private sound = new Sound();
   private raf = 0;
   private last = 0;
@@ -143,7 +145,7 @@ export class Game {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.scene.fog = new THREE.Fog('#eeb092', 110, 950);
+    this.scene.fog = new THREE.Fog('#bfe3f5', 170, 1150);
     this.scene.add(this.hemi);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -157,6 +159,7 @@ export class Game {
 
     this.hero = makeHuman({ skin: '#c98a62', hair: '#33253a', top: '#f2668b', trim: '#fff3dc', legs: '#33415e', shoes: '#f5e9d5' });
     this.scene.add(this.hero.root);
+    this.addSword(this.hero);
 
     const kinds: CarKind[] = ['sedan', 'sedan', 'suv', 'sport', 'taxi', 'kei'];
     for (let k = 0; k < 20; k++) this.cars.push(this.newCar(kinds[k % kinds.length], 'traffic'));
@@ -239,6 +242,7 @@ export class Game {
     this.resize();
     this.reset();
     this.raf = requestAnimationFrame(this.loop);
+    void this.loadAssets();
   }
 
   /* ================= lifecycle ================= */
@@ -340,6 +344,46 @@ export class Game {
   }
   setRadar(c: HTMLCanvasElement | null) { this.radar = c; }
   toggleMute() { this.sound.toggle(); this.pushHud(); }
+  private addSword(h: Human) {
+    const s = makeSword();
+    s.scale.setScalar(0.85);
+    s.position.set(0.15, 1.02, -0.24);
+    s.rotation.set(0.2, 0, 0.55);
+    h.body.add(s);
+  }
+  /* Swap procedural cars/people for real GLB models when the library arrives. */
+  private async loadAssets() {
+    const manifest = await loadManifest();
+    if (!manifest) return;
+    const lib = await AssetLibrary.load(manifest);
+    this.lib = lib;
+    const hero = lib.makeHero();
+    if (hero) {
+      this.scene.remove(this.hero.root);
+      this.hero = hero;
+      this.scene.add(hero.root);
+      this.addSword(hero);
+      hero.root.position.set(this.pl.x, this.pl.y, this.pl.z);
+      hero.root.rotation.y = this.pl.yaw;
+    }
+    for (let i = 0; i < this.peds.length; i++) {
+      const p = this.peds[i];
+      const nh = lib.makeCharacter(true);
+      if (nh) {
+        this.scene.remove(p.h.root);
+        p.h = nh;
+        this.scene.add(nh.root);
+        nh.root.position.set(p.x, 0, p.z);
+        nh.root.rotation.y = p.yaw;
+      }
+      if (i % 6 === 5) await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    }
+    for (const c of this.cars) {
+      const paint = c.kind === 'taxi' ? '#f3b63f' : c.kind === 'police' ? '#4a4f8f' : pick(PAINTS);
+      const nm = lib.makeCar(c.kind, paint);
+      if (nm) { this.scene.remove(c.m.root); c.m = nm; this.scene.add(nm.root); }
+    }
+  }
   refreshHud() { this.pushHud(); }
   toMenu() { this.pause(); this.menu = true; }
   togglePhoto() {
@@ -452,7 +496,7 @@ export class Game {
   /* ================= spawning ================= */
   private newCar(kind: CarKind, mode: Car['mode']): Car {
     const color = kind === 'taxi' ? '#f3b63f' : kind === 'police' ? '#4a4f8f' : kind === 'kei' ? pick(['#f7c3d9', '#a8e6ff', '#c5f0c0', '#ffe29a', '#e3d7ff', '#ffd1b8']) : pick(PAINTS);
-    const m = makeCar(kind, color);
+    const m = this.lib?.makeCar(kind, color) ?? makeCar(kind, color);
     this.scene.add(m.root);
     return {
       m, kind, mode, x: 0, z: 0, y: 0, yaw: 0, vx: 0, vz: 0, spin: 0, steer: 0, hp: 100, nav: { i: 0, j: 0, dx: 1, dz: 0, crossing: false },
@@ -663,7 +707,7 @@ export class Game {
         hit = Math.max(hit, -vn);
       }
     }
-    c.m.tail.color.set(throttle < 0 && vf > 0 ? '#ff5a4d' : '#a32a38');
+    c.m.tail?.color.set(throttle < 0 && vf > 0 ? '#ff5a4d' : '#a32a38');
     return { vf, lat, hit };
   }
   private hurtCar(c: Car, impact: number) {
@@ -1323,17 +1367,18 @@ export class Game {
     for (const q of this.cars) {
       const m = q.m, d = d2(q, p);
       m.root.visible = d < 240;
-      m.ink.visible = d < 60;
+      if (m.ink) m.ink.visible = d < 60;
       q.y = damp(q.y, this.groundY(q.x, q.z), 14, dt);
       m.root.position.set(q.x, q.y, q.z);
       m.root.rotation.y = q.yaw;
       m.chassis.rotation.set(clamp(-q.accel * 0.0028, -0.05, 0.05), 0, q.roll);
-      m.wheels.forEach((w, k) => { w.rotation.set(q.wheelRot, k < 2 ? q.steer * 0.5 : 0, 0, 'YXZ'); });
+      if (m.spinWheels) m.spinWheels(q.wheelRot, q.steer);
+      else m.wheels.forEach((w, k) => { w.rotation.set(q.wheelRot, k < 2 ? q.steer * 0.5 : 0, 0, 'YXZ'); });
       const mine = q === c, fp = mine && this.first;
-      m.driver.visible = q.mode !== 'parked' && q.mode !== 'dead';
-      m.cabin.visible = !fp;
-      m.interior.visible = fp;
-      if (fp) m.wheelRim.rotation.set(-0.35, 0, -q.steer * 1.9);
+      if (m.driver) m.driver.visible = q.mode !== 'parked' && q.mode !== 'dead';
+      if (m.cabin) m.cabin.visible = !fp;
+      if (m.interior) m.interior.visible = fp;
+      if (fp && m.wheelRim) m.wheelRim.rotation.set(-0.35, 0, -q.steer * 1.9);
       if (m.bar) {
         const on = q.mode === 'police' && Math.floor(this.t * 7) % 2;
         m.bar[0].color.set(on ? '#ff5548' : '#5b2434');

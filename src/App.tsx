@@ -142,7 +142,7 @@ export default function App() {
             <div className="btnCol">
               <button onClick={play}>Resume</button>
               <button className="ghost" onClick={restart}>Restart run</button>
-              <button className="ghost" onClick={() => game.current?.cycleTod()}>Time: {['Sunset', 'Day', 'Night'][hud?.tod ?? 0]} (T)</button>
+              <button className="ghost" onClick={() => game.current?.cycleTod()}>Time: {['Day', 'Sunset', 'Night'][hud?.tod ?? 0]} (T)</button>
               <button className="ghost" onClick={() => game.current?.cycleQuality()}>Quality (cycles)</button>
               <button className="ghost" onClick={() => game.current?.toggleMute()}>Sound {hud?.muted ? 'off' : 'on'} (M)</button>
               <button className="ghost" onClick={toMenu}>Quit to menu</button>

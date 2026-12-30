@@ -230,8 +230,10 @@ export function buildCity(scene: THREE.Scene): City {
   /* ---------- props ---------- */
   function tree(b: number, x: number, z: number, s = 1) {
     cyl(x, 0.1, z, 0.22 * s, 0.14 * s, 2.7 * s, '#75503f', 6);
-    const cols = ['#e79a3e', '#d9793a', '#7fa04a', '#94ab4d', '#f4a9c4', '#f7c3d9'];
-    const col = choose(cols);
+    const cols = ['#e79a3e', '#d9793a', '#7fa04a', '#94ab4d'];
+    const pinks = ['#f4a9c4', '#f7c3d9', '#f9c8d8'];
+    const hash = Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1;
+    const col = hash < 0.42 ? pinks[Math.floor(hash * 37) % pinks.length] : choose(cols);
     for (let k = 0; k < 4; k++) {
       const g = new THREE.IcosahedronGeometry(rr(1, 1.5) * s, 1);
       g.translate(x + rr(-0.9, 0.9) * s, (3.3 + rr(0, 1.7)) * s, z + rr(-0.9, 0.9) * s);
@@ -499,6 +501,62 @@ export function buildCity(scene: THREE.Scene): City {
     scene.add(m);
     screens.push(m);
   });
+  /* big Shibuya-style anime billboards */
+  const poster = (title: string, sub: string, bg1: string, bg2: string, hair: string, top: string) => canvasTex(768, 512, (c) => {
+    const g = c.createLinearGradient(0, 0, 768, 512);
+    g.addColorStop(0, bg1); g.addColorStop(1, bg2);
+    c.fillStyle = g; c.fillRect(0, 0, 768, 512);
+    c.fillStyle = 'rgba(255,255,255,.16)';
+    for (let k = 0; k < 26; k++) { c.beginPath(); c.arc((k * 97) % 768, (k * 57) % 512, 14 + (k % 4) * 7, 0, 7); c.fill(); }
+    c.fillStyle = hair;
+    c.beginPath(); c.ellipse(560, 235, 118, 150, 0, 0, 7); c.fill();
+    c.fillStyle = '#ffd9bd';
+    c.beginPath(); c.ellipse(560, 265, 84, 100, 0, 0, 7); c.fill();
+    c.fillStyle = hair;
+    c.beginPath(); c.ellipse(560, 205, 92, 62, 0, Math.PI, 0); c.fill();
+    c.fillRect(462, 205, 26, 130); c.fillRect(632, 205, 26, 130);
+    c.fillStyle = '#33253a';
+    c.beginPath(); c.ellipse(528, 272, 9, 15, 0, 0, 7); c.fill();
+    c.beginPath(); c.ellipse(592, 272, 9, 15, 0, 0, 7); c.fill();
+    c.fillStyle = '#ffffff';
+    c.beginPath(); c.arc(531, 266, 3.4, 0, 7); c.fill(); c.beginPath(); c.arc(595, 266, 3.4, 0, 7); c.fill();
+    c.fillStyle = 'rgba(244,120,150,.55)';
+    c.beginPath(); c.ellipse(512, 305, 15, 9, 0, 0, 7); c.fill();
+    c.beginPath(); c.ellipse(608, 305, 15, 9, 0, 0, 7); c.fill();
+    c.strokeStyle = '#b5526a'; c.lineWidth = 4;
+    c.beginPath(); c.arc(560, 308, 12, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+    c.fillStyle = top;
+    c.beginPath(); c.moveTo(478, 512); c.lineTo(505, 395); c.lineTo(615, 395); c.lineTo(642, 512); c.closePath(); c.fill();
+    c.fillStyle = '#fff3dc'; c.fillRect(545, 400, 30, 60);
+    c.fillStyle = '#2a2038'; c.fillRect(0, 408, 768, 6);
+    c.fillStyle = 'rgba(42,32,56,.9)'; c.fillRect(28, 120, 330, 150);
+    c.fillStyle = '#ffc14d'; c.font = '900 54px sans-serif'; c.textAlign = 'left';
+    title.split('\n').forEach((ln, li) => c.fillText(ln, 46, 172 + li * 58));
+    c.fillStyle = '#fff3dc'; c.font = '900 25px sans-serif';
+    c.fillText(sub, 30, 320);
+    c.fillStyle = 'rgba(255,243,220,.85)';
+    for (let k = 0; k < 4; k++) c.fillRect(30, 348 + k * 16, 200 - k * 28, 8);
+  });
+  const posterMats = [
+    new THREE.MeshBasicMaterial({ map: poster('SILK\nFEST', 'LIVE IN HARBOUR CITY', '#ff8fb3', '#7a5fd0', '#5b4b9a', '#ff6a55'), fog: false }),
+    new THREE.MeshBasicMaterial({ map: poster('NEKO\nBAND', 'NEW TOUR 2026', '#37b6d9', '#2d5fd0', '#33253a', '#f3e2c7'), fog: false }),
+    new THREE.MeshBasicMaterial({ map: poster('SAKURA\nCUP', 'STREET RACING GP', '#ffb52e', '#ff6a55', '#f28bb4', '#fff3dc'), fog: false }),
+  ];
+  const billboard = (x: number, y: number, z: number, ry: number, w: number, h: number, k: number) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), posterMats[k % posterMats.length]);
+    m.position.set(x, y, z); m.rotation.y = ry; scene.add(m);
+  };
+  billboard(0, 21, 25.6, 0, 24, 13, 0);
+  billboard(0, 21, -25.6, Math.PI, 24, 13, 1);
+  billboard(25.6, 21, 0, Math.PI / 2, 24, 13, 2);
+  billboard(-25.6, 21, 0, -Math.PI / 2, 24, 13, 0);
+  ([[39, 39], [-39, 39], [39, -39], [-39, -39]] as const).forEach(([x, z], k) => {
+    cyl(x, 0.15, z, 0.35, 0.25, 13, '#35324a', 8);
+    box(x, 12.8, z, 17.5, 0.5, 0.5, '#35324a');
+    const tx = Math.sign(x) * 45, tz = Math.sign(z) * 45;
+    billboard(x, 15.5, z, Math.atan2(tx - x, tz - z), 16.5, 10.5, k + 1);
+    extras.push({ x0: x - 0.6, x1: x + 0.6, z0: z - 0.6, z1: z + 0.6, h: 13, small: true });
+  });
   /* vertical neon signs on downtown corners — pure anime city energy */
   const neonDefs: [string, string][] = [['RAMEN', '#ff5f8f'], ['SUSHI', '#37c8d9'], ['ARCADE', '#9a7bff'], ['KARAOKE', '#ffb52e'], ['MANGA', '#ff7a59'], ['NEKO', '#5fd68a']];
   const neonMats = neonDefs.map(([word, col]) => {
@@ -542,6 +600,16 @@ export function buildCity(scene: THREE.Scene): City {
           mark(r + q, c + s * 34.4, 0.8, 2.6); mark(c + s * 34.4, r + q, 2.6, 0.8);
         }
         mark(r - s * 4.4, c + s * 32.3, 8, 0.35); mark(c + s * 32.3, r + s * 4.4, 0.35, 8);
+      }
+    }
+  }
+  /* Shibuya-style scramble crossings around the centre */
+  for (const ni of [3, 4]) for (const nj of [3, 4]) {
+    const nx = nodePos(ni), nz = nodePos(nj);
+    for (const s of [-1, 1]) {
+      for (let q = -7.5; q <= 7.5; q += 2.5) {
+        mark(nx + q, nz + s * 11.5, 1.5, 3.6);
+        mark(nx + s * 11.5, nz + q, 3.6, 1.5);
       }
     }
   }
@@ -676,6 +744,20 @@ export function buildCity(scene: THREE.Scene): City {
   fuji(880, -560, 330, 230, '#7d76b4');
   fuji(-920, 480, 300, 200, '#8779ad');
   fuji(760, 820, 360, 240, '#756da9');
+  /* green anime hills ringing the harbour (reference-style backdrop) */
+  const hill = (x: number, z: number, r: number, h: number, col: string) => {
+    scene.add(new THREE.Mesh(new THREE.ConeGeometry(r, h, 8, 1).translate(x, h / 2 - 8, z), new THREE.MeshBasicMaterial({ color: col, fog: false })));
+  };
+  hill(-1150, -250, 380, 230, '#7fae5a');
+  hill(-1020, 350, 320, 180, '#93b96b');
+  hill(-350, -1150, 420, 250, '#8ab464');
+  hill(450, -1080, 340, 200, '#7fae5a');
+  hill(1150, -350, 360, 215, '#93b96b');
+  hill(1080, 520, 330, 190, '#83b25f');
+  hill(250, 1150, 400, 210, '#7fae5a');
+  hill(-520, 980, 330, 175, '#8ab464');
+  hill(1260, 45, 430, 270, '#7fae5a'); /* backdrop at the bridge end */
+  hill(1180, -420, 300, 170, '#93b96b');
 
   /* drifting Ghibli-style cumulus clouds with pink-lit bellies */
   const cloudParts: THREE.BufferGeometry[] = [];
