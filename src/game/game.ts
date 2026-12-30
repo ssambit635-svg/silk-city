@@ -158,7 +158,7 @@ export class Game {
     this.sun.shadow.normalBias = 0.12;
     this.scene.add(this.sun, this.sun.target);
     this.makeSky();
-    this.city = buildCity(this.scene);
+    this.city = buildCity(this.scene, this.renderer);
 
     this.hero = makeHuman({ skin: '#c98a62', hair: '#33253a', top: '#f2668b', trim: '#fff3dc', legs: '#33415e', shoes: '#f5e9d5' });
     this.scene.add(this.hero.root);

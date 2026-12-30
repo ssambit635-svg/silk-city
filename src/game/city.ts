@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 /* World layout, in metres. Roads run along node lines, blocks sit between them. */
 export const N = 7;
@@ -55,56 +56,102 @@ function canvasTex(w: number, h: number, draw: (c: CanvasRenderingContext2D) => 
 }
 
 /* ---------- facade textures: 8 x 8 window bays each ---------- */
-type Style = 'brick' | 'stone' | 'glass';
+type Style = 'brick' | 'stone' | 'glass' | 'deco';
 function facade(wall: string, trim: string, glass: string, style: Style) {
   const lit = Array.from({ length: 64 }, () => rnd() < (style === 'glass' ? 0.1 : 0.16));
+  /* glass rect per tile — shared by the colour map and the emissive map */
+  const glassRect = (i: number, j: number): [number, number, number, number] => {
+    const x = i * 64, y = j * 64;
+    if (style === 'glass') return [x + 4, y + 4, 56, 46];
+    if (style === 'deco') return [x + 22, y + 11, 20, 42];
+    if (style === 'stone') return [x + 18, y + 12, 28, 40];
+    return [x + 18, y + 14, 28, 36];
+  };
   const map = canvasTex(512, 512, (c) => {
     c.fillStyle = wall;
     c.fillRect(0, 0, 512, 512);
     if (style === 'brick') {
       for (let y = 0; y < 512; y += 8)
         for (let x = 0; x < 512; x += 16) {
-          c.fillStyle = `rgba(${rnd() < 0.5 ? '0,0,0' : '255,210,180'},${rnd() * 0.1})`;
+          c.fillStyle = `rgba(${rnd() < 0.5 ? '0,0,0' : '255,210,180'},${0.05 + rnd() * 0.13})`;
           c.fillRect(x + ((y / 8) % 2) * 8, y, 15, 7);
         }
+      c.fillStyle = 'rgba(30,18,16,.16)';
+      for (let y = 0; y < 512; y += 8) c.fillRect(0, y, 512, 1);
+    }
+    if (style === 'stone') {
+      c.strokeStyle = 'rgba(52,40,58,.28)'; c.lineWidth = 2;
+      for (let y = 0; y <= 512; y += 32) { c.beginPath(); c.moveTo(0, y); c.lineTo(512, y); c.stroke(); }
+      for (let r2 = 0; r2 < 16; r2++) for (let x = (r2 % 2) * 64; x < 512; x += 128) { c.beginPath(); c.moveTo(x, r2 * 32); c.lineTo(x, r2 * 32 + 32); c.stroke(); }
     }
     for (let j = 0; j < 8; j++)
       for (let i = 0; i < 8; i++) {
         const x = i * 64, y = j * 64;
+        const [gx, gy, gw, gh] = glassRect(i, j);
         if (style === 'glass') {
           const g = c.createLinearGradient(x, y, x + 64, y + 64);
-          g.addColorStop(0, glass);
-          g.addColorStop(1, wall);
-          c.fillStyle = g;
-          c.fillRect(x + 2, y + 2, 60, 50);
-          c.fillStyle = 'rgba(255,255,255,.14)';
-          c.beginPath();
-          c.moveTo(x + 8, y + 52); c.lineTo(x + 34, y + 2); c.lineTo(x + 48, y + 2); c.lineTo(x + 22, y + 52);
-          c.fill();
-          c.fillStyle = trim;
-          c.fillRect(x, y + 53, 64, 11);
-          c.fillRect(x, y, 2, 64);
+          g.addColorStop(0, glass); g.addColorStop(1, wall);
+          c.fillStyle = g; c.fillRect(gx, gy, gw, gh);
+          if (lit[j * 8 + i]) { c.fillStyle = 'rgba(255,190,100,.75)'; c.fillRect(gx + 3, gy + 3, gw - 6, gh - 6); }
+          c.fillStyle = 'rgba(255,255,255,.16)';
+          c.beginPath(); c.moveTo(gx + 6, gy + gh); c.lineTo(gx + 30, gy); c.lineTo(gx + 44, gy); c.lineTo(gx + 20, gy + gh); c.fill();
+          c.fillStyle = '#1d2c3a';
+          c.fillRect(gx - 2, gy - 2, gw + 4, 3); c.fillRect(gx - 2, gy + gh - 1, gw + 4, 3);
+          c.fillRect(gx - 2, gy, 3, gh); c.fillRect(gx + gw - 1, gy, 3, gh);
+          c.fillRect(gx, gy + gh * 0.52, gw, 2);
+          c.fillStyle = 'rgba(18,30,44,.55)';
+          c.fillRect(gx, gy + gh - 9, gw, 9);
+          c.fillRect(gx + 8, gy + gh - 6, 10, 2); c.fillRect(gx + gw - 18, gy + gh - 6, 10, 2);
           continue;
         }
-        const wx = x + 15, wy = y + 11, ww = 34, wh = 42;
+        const wx = gx - 3, wy = gy - 3, ww = gw + 6, wh = gh + 6;
+        /* recessed opening: dark reveal, stone lintel + sill, shadow beneath */
+        c.fillStyle = '#241f38'; c.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
         c.fillStyle = trim;
-        c.fillRect(wx - 4, wy - 6, ww + 8, 6);
-        c.fillRect(wx - 5, wy + wh, ww + 10, 5);
+        c.fillRect(wx - 5, wy - 8, ww + 10, 6);
+        c.fillStyle = 'rgba(0,0,0,.35)'; c.fillRect(wx - 5, wy - 2, ww + 10, 2);
+        c.fillStyle = trim; c.fillRect(wx - 5, wy + wh + 2, ww + 10, 5);
+        c.fillStyle = 'rgba(255,255,255,.5)'; c.fillRect(wx - 5, wy + wh + 2, ww + 10, 2);
+        c.fillStyle = 'rgba(0,0,0,.3)'; c.fillRect(wx - 5, wy + wh + 7, ww + 10, 3);
         if (style === 'stone') {
-          c.fillRect(x, y, 5, 64);
-          c.fillStyle = 'rgba(60,40,70,.16)';
-          c.fillRect(x + 5, y, 3, 64);
+          c.fillStyle = trim;
+          c.fillRect(wx - 6, wy - 2, 4, wh + 4); c.fillRect(wx + ww + 2, wy - 2, 4, wh + 4);
+          c.fillStyle = 'rgba(0,0,0,.22)';
+          c.fillRect(wx + ww + 2, wy - 2, 2, wh + 4);
+          c.strokeStyle = 'rgba(70,52,66,.5)'; c.lineWidth = 2;
+          c.strokeRect(wx - 2, gy + gh + 5, ww + 4, 6);
         }
+        if (style === 'deco') {
+          const pg = c.createLinearGradient(x, 0, x + 14, 0);
+          pg.addColorStop(0, 'rgba(255,246,224,.5)'); pg.addColorStop(1, 'rgba(255,246,224,0)');
+          c.fillStyle = pg; c.fillRect(x, y, 14, 64);
+          c.fillStyle = 'rgba(60,44,60,.35)'; c.fillRect(x + 12, y, 3, 64);
+          c.strokeStyle = '#caa15e'; c.lineWidth = 2.5;
+          c.beginPath();
+          const cy2 = gy + gh + 5;
+          c.moveTo(wx - 2, cy2); c.lineTo(wx + ww / 2, cy2 - 6); c.lineTo(wx + ww + 2, cy2);
+          c.stroke();
+        }
+        /* glass: sky gradient, mullions, reflection, occasional curtain */
+        const gg = c.createLinearGradient(0, gy, 0, gy + gh);
+        gg.addColorStop(0, glass); gg.addColorStop(1, '#31445e');
+        c.fillStyle = gg; c.fillRect(gx, gy, gw, gh);
+        c.save(); c.beginPath(); c.rect(gx, gy, gw, gh); c.clip();
+        c.fillStyle = 'rgba(255,255,255,.20)';
+        c.beginPath(); c.moveTo(gx + 3, gy + gh * 0.7); c.lineTo(gx + gw * 0.55, gy); c.lineTo(gx + gw * 0.8, gy); c.lineTo(gx + gw * 0.25, gy + gh * 0.7); c.fill();
+        c.fillStyle = 'rgba(12,16,30,.30)'; c.fillRect(gx, gy + gh * 0.72, gw, gh * 0.28);
+        if (style === 'brick' && (i * 8 + j) % 7 === 3) {
+          c.fillStyle = 'rgba(236,224,200,.92)';
+          c.fillRect(gx, gy, gw, gh * 0.42);
+          c.fillStyle = 'rgba(180,120,110,.55)';
+          for (let a = 0; a < 4; a++) { c.beginPath(); c.arc(gx + (a + 0.5) * (gw / 4), gy + gh * 0.42, gw / 8, 0, Math.PI); c.fill(); }
+        }
+        c.restore();
         c.fillStyle = '#2b2740';
-        c.fillRect(wx, wy, ww, wh);
-        c.fillStyle = lit[j * 8 + i] ? '#ffd58a' : glass;
-        c.fillRect(wx + 3, wy + 3, ww - 6, wh - 6);
-        c.fillStyle = 'rgba(255,255,255,.25)';
-        c.beginPath();
-        c.moveTo(wx + 3, wy + 24); c.lineTo(wx + 22, wy + 3); c.lineTo(wx + 30, wy + 3); c.lineTo(wx + 3, wy + 33);
-        c.fill();
-        c.fillStyle = '#2b2740';
-        c.fillRect(wx, wy + wh / 2 - 1, ww, 3);
+        c.fillRect(gx + gw / 2 - 1, gy, 3, gh);
+        c.fillRect(gx, gy + gh * (style === 'deco' ? 0.3 : 0.42), gw, 3);
+        c.fillStyle = 'rgba(255,255,255,.16)'; c.fillRect(x, y + 62, 64, 2);
+        c.fillStyle = 'rgba(0,0,0,.18)'; c.fillRect(x, y + 60, 64, 2);
       }
   });
   const emissiveMap = canvasTex(512, 512, (c) => {
@@ -112,10 +159,9 @@ function facade(wall: string, trim: string, glass: string, style: Style) {
     c.fillRect(0, 0, 512, 512);
     lit.forEach((on, k) => {
       if (!on) return;
-      const x = (k % 8) * 64, y = Math.floor(k / 8) * 64;
-      c.fillStyle = '#ffb65c';
-      if (style === 'glass') c.fillRect(x + 4, y + 4, 56, 46);
-      else c.fillRect(x + 18, y + 14, 28, 36);
+      const [gx, gy, gw, gh] = glassRect(k % 8, Math.floor(k / 8));
+      c.fillStyle = style === 'glass' ? '#ffc06a' : '#ffb65c';
+      c.fillRect(gx, gy, gw, gh);
     });
   });
   return toon({ map, emissiveMap, emissive: '#ffffff', emissiveIntensity: 0.75, vertexColors: true });
@@ -130,7 +176,7 @@ export type City = {
 };
 export type SignalState = { x: 'g' | 'y' | 'r'; z: 'g' | 'y' | 'r' };
 
-export function buildCity(scene: THREE.Scene): City {
+export function buildCity(scene: THREE.Scene, renderer?: THREE.WebGLRenderer): City {
   seed = 90210;
   const mats: Record<string, THREE.Material> = {
     plain: plainMat,
@@ -169,6 +215,20 @@ export function buildCity(scene: THREE.Scene): City {
     }),
   });
   (mats.shop as THREE.MeshToonMaterial).emissiveMap = (mats.shop as THREE.MeshToonMaterial).map;
+  /* standard-material buckets: real glass/metal response to sun + sky env */
+  mats.metal = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.72, roughness: 0.42, envMapIntensity: 0.9 });
+  mats.shopglass = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.8, roughness: 0.14, envMapIntensity: 1.25 });
+  mats.trimglow = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+  mats.pool = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.08, blending: THREE.AdditiveBlending, depthWrite: false });
+  if (renderer) {
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      (mats.metal as THREE.MeshStandardMaterial).envMap = envTex;
+      (mats.shopglass as THREE.MeshStandardMaterial).envMap = envTex;
+      pmrem.dispose();
+    } catch { /* glass falls back to plain sun specular */ }
+  }
   const batch: Record<string, THREE.BufferGeometry[]> = {};
   const add = (m: string, g: THREE.BufferGeometry) => (batch[m] ??= []).push(g);
   const blocks: Box[][] = Array.from({ length: N * N }, () => []);
@@ -226,6 +286,35 @@ export function buildCity(scene: THREE.Scene): City {
   const solid = (b: number, x: number, z: number, w: number, d: number, h: number, small = false) =>
     blocks[b].push({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2, h, small });
   const beacons: THREE.Vector3[] = [];
+  /* instanced detail collected during layout, built once at the end */
+  const glassXforms: THREE.Matrix4[] = [], litXforms: THREE.Matrix4[] = [];
+  const lampXforms: { x: number; z: number; yaw: number }[] = [];
+  const bolXforms: THREE.Matrix4[] = [];
+  /** Curtain-wall glass panes for a tower prism: real geometry proud of the
+   *  textured mullion grid behind, ~1 in 11 panes flagged to glow at night. */
+  const glassCurWall = (pts: [number, number][], y0: number, h: number) => {
+    const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+    const cz = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    const floors = Math.floor(h / 3.6);
+    pts.forEach((a, ei) => {
+      const b = pts[(ei + 1) % pts.length];
+      let dx = b[0] - a[0], dz = b[1] - a[1];
+      const L = Math.hypot(dx, dz); dx /= L; dz /= L;
+      let nx = dz, nz = -dx;
+      if (nx * ((a[0] + b[0]) / 2 - cx) + nz * ((a[1] + b[1]) / 2 - cz) < 0) { nx = -nx; nz = -nz; }
+      const bays = Math.max(1, Math.round(L / 3.4)), pw = L / bays - 0.24;
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(nx, nz));
+      for (let i = 0; i < bays; i++) {
+        const along = -L / 2 + ((i + 0.5) * L) / bays;
+        const px = (a[0] + b[0]) / 2 + dx * along + nx * 0.09;
+        const pz = (a[1] + b[1]) / 2 + dz * along + nz * 0.09;
+        for (let f = 0; f < floors; f++) {
+          const m = new THREE.Matrix4().compose(new THREE.Vector3(px, y0 + f * 3.6 + 1.85, pz), q, new THREE.Vector3(pw, 3.05, 1));
+          ((i * 7 + f * 13 + ei * 3) % 11 === 0 ? litXforms : glassXforms).push(m);
+        }
+      }
+    });
+  };
 
   /* ---------- props ---------- */
   function tree(b: number, x: number, z: number, s = 1) {
@@ -242,26 +331,148 @@ export function buildCity(scene: THREE.Scene): City {
     solid(b, x, z, 0.4, 0.4, 3, true);
   }
   function lamp(b: number, x: number, z: number, dx: number, dz: number) {
-    cyl(x, 0.1, z, 0.14, 0.08, 6.4, '#35324a', 6);
-    box(x + dx, 6.4, z + dz, Math.abs(dx) * 2 + 0.12, 0.12, Math.abs(dz) * 2 + 0.12, '#35324a');
-    add('glow', paint(new THREE.BoxGeometry(0.7, 0.14, 0.7).translate(x + dx * 1.8, 6.3, z + dz * 1.8), '#ffe1a0'));
+    lampXforms.push({ x, z, yaw: Math.atan2(dx, dz) });
+    add('pool', paint(new THREE.CircleGeometry(2.7, 18).rotateX(-Math.PI / 2).translate(x + dx * 1.8, 0.045, z + dz * 1.8), '#ffc978'));
     solid(b, x, z, 0.3, 0.3, 6, true);
   }
   function waterTank(x: number, y: number, z: number) {
-    for (const [a, c] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) box(x + a, y, z + c, 0.2, 2, 0.2, '#4c3a44');
-    cyl(x, y + 2, z, 1.7, 1.7, 3, '#8f5b41', 12);
-    cyl(x, y + 5, z, 1.9, 0.05, 1.4, '#5b4250', 12);
+    for (const [a2, c2] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) box(x + a2, y, z + c2, 0.22, 2, 0.22, '#4c3a44');
+    for (const s of [-1, 1]) {
+      add('plain', paint(new THREE.BoxGeometry(0.12, 2.7, 0.12).rotateZ(0.62).translate(x, y + 1, z + s), '#4c3a44'));
+      add('plain', paint(new THREE.BoxGeometry(0.12, 2.7, 0.12).rotateX(0.62).translate(x + s, y + 1, z), '#4c3a44'));
+    }
+    /* stave barrel with per-plank tone variation + steel bands */
+    for (let k = 0; k < 12; k++) {
+      const a2 = (k / 12) * Math.PI * 2;
+      const g = new THREE.BoxGeometry(0.88, 3, 0.14).rotateY(-a2 + Math.PI / 2).translate(x + Math.cos(a2) * 1.62, y + 3.5, z + Math.sin(a2) * 1.62);
+      add('plain', paint(g, k % 2 ? '#96604a' : '#86543f'));
+    }
+    for (const by of [2.45, 3.75, 4.8]) cyl(x, y + by, z, 1.76, 1.76, 0.17, '#3c3a46', 14);
+    cyl(x, y + 5, z, 1.95, 0.08, 1.5, '#5b4250', 14);
+    box(x, y + 6.5, z, 0.3, 0.4, 0.3, '#3c3a46');
+    for (const s2 of [-0.25, 0.25]) box(x + 1.88, y + 2, z + s2, 0.08, 3.4, 0.08, '#3c3a46');
+    for (let k = 0; k < 5; k++) box(x + 1.88, y + 2.4 + k * 0.65, z, 0.07, 0.07, 0.5, '#3c3a46');
   }
   const roofClutter = (x: number, y: number, z: number, w: number, d: number) => {
-    box(x + w * 0.2, y, z - d * 0.18, 3.2, 1.8, 2.6, '#a99a9e');
-    box(x - w * 0.22, y, z - d * 0.2, 4, 3, 4, '#79606b');
+    const ac = (ax: number, az: number, aw: number, ad: number, ah: number) => {
+      box(ax, y, az, aw, ah, ad, '#9aa0a4');
+      cyl(ax, y + ah, az, Math.min(aw, ad) * 0.3, Math.min(aw, ad) * 0.3, 0.18, '#3c3a46', 12);
+      box(ax, y + ah + 0.19, az, aw * 0.68, 0.05, 0.1, '#55545e');
+      box(ax, y + ah + 0.19, az, 0.1, 0.05, ad * 0.68, '#55545e');
+      box(ax, y + ah * 0.3, az + ad / 2 + 0.03, aw * 0.8, ah * 0.45, 0.06, '#4a4652');
+    };
+    ac(x + w * 0.2, z - d * 0.18, 3.4, 2.6, 1.7);
+    ac(x + w * 0.02, z + d * 0.26, 2.6, 2.2, 1.4);
+    /* stair bulkhead with sloped cap and door */
+    box(x - w * 0.22, y, z - d * 0.2, 4.2, 3, 4.2, '#79606b');
+    add('plain', paint(new THREE.BoxGeometry(4.5, 0.18, 4.5).rotateX(0.18).translate(x - w * 0.22, y + 3.15, z - d * 0.2), '#5d4956'));
+    box(x - w * 0.22, y, z - d * 0.2 + 2.12, 1.1, 2.2, 0.08, '#38324a');
+    /* vent pipe with rain cap */
+    cyl(x + w * 0.3, y, z + d * 0.22, 0.32, 0.32, 2.2, '#8b8f96', 8);
+    cyl(x + w * 0.3, y + 2.2, z + d * 0.22, 0.55, 0.12, 0.5, '#6d7076', 8);
     if (rnd() < 0.7) waterTank(x - w * 0.18, y, z + d * 0.2);
+    if (y > 45) {
+      cyl(x + w * 0.34, y, z - d * 0.3, 0.12, 0.05, 8, '#dfd5db', 6);
+      box(x + w * 0.34, y + 6.4, z - d * 0.3, 2.2, 0.1, 0.1, '#dfd5db');
+      beacons.push(new THREE.Vector3(x + w * 0.34, y + 8.2, z - d * 0.3));
+    }
   };
   const cornice = (x: number, y: number, z: number, w: number, d: number, col: string) => {
     box(x, y, z, w + 1, 0.7, d + 1, col);
+    /* dentil row under the crown, all four sides */
+    const nx = Math.max(2, Math.round(w / 1.05)), nz = Math.max(2, Math.round(d / 1.05));
+    for (let i = 0; i < nx; i++) {
+      const o = -w / 2 + ((i + 0.5) * w) / nx;
+      box(x + o, y - 0.42, z - d / 2 - 0.42, 0.34, 0.42, 0.3, col);
+      box(x + o, y - 0.42, z + d / 2 + 0.42, 0.34, 0.42, 0.3, col);
+    }
+    for (let i = 0; i < nz; i++) {
+      const o = -d / 2 + ((i + 0.5) * d) / nz;
+      box(x - w / 2 - 0.42, y - 0.42, z + o, 0.3, 0.42, 0.34, col);
+      box(x + w / 2 + 0.42, y - 0.42, z + o, 0.3, 0.42, 0.34, col);
+    }
     box(x, y + 0.7, z, w + 0.4, 0.5, d + 0.4, col);
-    // recess so the roof reads as a parapet
     box(x, y + 1.21, z, w - 0.8, 0.02, d - 0.8, '#7d6b78');
+  };
+  /* ---------- facade relief + street furniture helpers ---------- */
+  const ledgeRing = (x: number, z: number, w: number, d: number, y: number, col: string) => {
+    box(x, y, z + d / 2 + 0.02, w + 0.3, 0.22, 0.3, col);
+    box(x, y, z - d / 2 - 0.02, w + 0.3, 0.22, 0.3, col);
+    box(x + w / 2 + 0.02, y, z, 0.3, 0.22, d + 0.3, col);
+    box(x - w / 2 - 0.02, y, z, 0.3, 0.22, d + 0.3, col);
+  };
+  const parapet = (x: number, z: number, w: number, d: number, y: number, col: string) => {
+    box(x, y, z + d / 2 - 0.15, w, 0.55, 0.3, col);
+    box(x, y, z - d / 2 + 0.15, w, 0.55, 0.3, col);
+    box(x + w / 2 - 0.15, y, z, 0.3, 0.55, d - 0.6, col);
+    box(x - w / 2 + 0.15, y, z, 0.3, 0.55, d - 0.6, col);
+  };
+  const pilasterCorners = (x: number, z: number, w: number, d: number, y0: number, y1: number, col: string) => {
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      box(x + sx * (w / 2 + 0.04), y0, z + sz * (d / 2 + 0.04), 0.55, y1 - y0, 0.55, col);
+  };
+  /** A band that follows every edge of a footprint (shop glass, neon trim). */
+  const edgeBand = (pts: [number, number][], cy: number, hgt: number, thick: number, col: string, bucket: string, out = 0.04) => {
+    const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+    const cz = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      let dx = b[0] - a[0], dz = b[1] - a[1];
+      const L = Math.hypot(dx, dz); dx /= L; dz /= L;
+      let nx = dz, nz = -dx;
+      if (nx * ((a[0] + b[0]) / 2 - cx) + nz * ((a[1] + b[1]) / 2 - cz) < 0) { nx = -nx; nz = -nz; }
+      const g = new THREE.BoxGeometry(L - 0.25, hgt, thick).rotateY(Math.atan2(-dz, dx))
+        .translate((a[0] + b[0]) / 2 + nx * (thick / 2 + out), cy, (a[1] + b[1]) / 2 + nz * (thick / 2 + out));
+      add(bucket, paint(g, col));
+    }
+  };
+  /** Striped awning slabs (plus valance) following every edge of a footprint. */
+  const awningAlong = (pts: [number, number][], y: number) => {
+    const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+    const cz = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    const cols = ['#b83a5c', '#f3e2c7'];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      let dx = b[0] - a[0], dz = b[1] - a[1];
+      const L = Math.hypot(dx, dz); dx /= L; dz /= L;
+      let nx = dz, nz = -dx;
+      if (nx * ((a[0] + b[0]) / 2 - cx) + nz * ((a[1] + b[1]) / 2 - cz) < 0) { nx = -nx; nz = -nz; }
+      const yaw = Math.atan2(nx, nz);
+      const segs = Math.max(2, Math.round(L / 2.4)), segL = L / segs;
+      for (let k = 0; k < segs; k++) {
+        const along = -L / 2 + ((k + 0.5) * L) / segs;
+        const mx = (a[0] + b[0]) / 2 + dx * along, mz = (a[1] + b[1]) / 2 + dz * along;
+        add('plain', paint(new THREE.BoxGeometry(segL - 0.07, 0.07, 1.15).rotateX(0.45).rotateY(yaw).translate(mx + nx * 0.62, y, mz + nz * 0.62), cols[k % 2]));
+        add('plain', paint(new THREE.BoxGeometry(segL - 0.07, 0.26, 0.05).rotateY(yaw).translate(mx + nx * 1.14, y - 0.34, mz + nz * 1.14), cols[k % 2]));
+      }
+    }
+  };
+  const planter = (x: number, z: number, yaw: number, greens: string[]) => {
+    const dx = Math.cos(yaw), dz = -Math.sin(yaw);
+    add('plain', paint(new THREE.BoxGeometry(1.8, 0.5, 0.6).rotateY(yaw).translate(x, 0.4, z), '#8a5f4d'));
+    add('plain', paint(new THREE.BoxGeometry(1.66, 0.1, 0.48).rotateY(yaw).translate(x, 0.68, z), '#4a3a30'));
+    [-0.55, 0, 0.55].forEach((o, k) => {
+      const g = new THREE.IcosahedronGeometry(0.34, 0).scale(1, 0.75, 1).translate(x + dx * o, 0.92, z + dz * o);
+      add('plain', paint(g, greens[k % greens.length]));
+    });
+  };
+  /** Street-level treatment for a shop podium: glass band, neon trim,
+   *  striped awnings and planters flanking the frontage. */
+  const shopfront = (x: number, z: number, w: number, d: number) => {
+    const pts = rect(x, z, w, d);
+    edgeBand(pts, 1.8, 2.5, 0.1, '#a8dadd', 'shopglass', 0.03);
+    edgeBand(pts, 3.55, 0.2, 0.16, '#ffb52e', 'trimglow', 0.05);
+    awningAlong(pts, 3.3);
+    const greens = ['#5d8a46', '#6fa055', '#4d7a3e'];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2;
+      let nx = mz - z, nz = -(mx - x);
+      const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;
+      const yaw = Math.atan2(-(b[1] - a[1]), b[0] - a[0]);
+      const dx = Math.cos(yaw), dz = -Math.sin(yaw);
+      for (const s of [-1, 1]) planter(mx + dx * s * Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.28 + nx * 0.8, mz + dz * s * Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.28 + nz * 0.8, yaw, greens);
+    }
   };
 
   /* ---------- building archetypes ---------- */
@@ -277,6 +488,9 @@ export function buildCity(scene: THREE.Scene): City {
         const fz = bz + side * (d / 2);
         box(bx, h, bz, w, 0.6, d + 0.9, trim);
         for (let q = -2; q <= 2; q++) box(bx + q * 2.6, h - 0.6, fz + side * 0.25, 0.35, 0.6, 0.5, trim);
+        /* door canopy */
+        add('plain', paint(new THREE.BoxGeometry(2.4, 0.12, 0.9).rotateX(side * 0.3).translate(bx - 3, 2.85, fz + side * 0.45), trim));
+        planter(bx - 0.4, fz + side * 1.0, 0, ['#5d8a46', '#6fa055']);
         // stoop, door and railing
         for (let s = 0; s < 4; s++) box(bx - 3, 0.15, fz + side * (0.3 + (3 - s) * 0.4), 2.2, (s + 1) * 0.28, 0.42, '#b99379');
         box(bx - 3, 1.2, fz + side * 0.06, 1.5, 2.6, 0.14, choose(shopCols));
@@ -308,6 +522,10 @@ export function buildCity(scene: THREE.Scene): City {
         prism(choose(['cream', 'grey', 'red', 'tan', 'brown']), rect(x, z, w, d), 4.5, h);
         box(x, 4.4, z, w + 0.9, 0.4, d + 0.9, '#e8d2b0');
         cornice(x, h + 4.5, z, w, d, choose(['#e8d2b0', '#6a4f5b', '#c98d68']));
+        pilasterCorners(x, z, w, d, 4.5, h + 4.5, '#e2cfae');
+        for (let f = 1; f * 3.6 < h - 3; f++) ledgeRing(x, z, w, d, 4.5 + f * 3.6, '#dcc6a2');
+        parapet(x, z, w, d, h + 5.6, '#8a7269');
+        shopfront(x, z, w + 0.3, d + 0.3);
         roofClutter(x, h + 5.7, z, w, d);
         solid(b, x, z, w, d, h + 5);
       }
@@ -317,10 +535,18 @@ export function buildCity(scene: THREE.Scene): City {
     prism('shop', rect(x, z, w + 6, w + 6), 0.15, 5);
     prism('grey', rect(x, z, w + 6, w + 6), 5.15, 7.2);
     box(x, 12.3, z, w + 7, 0.5, w + 7, '#e8d2b0');
+    shopfront(x, z, w + 6, w + 6);
     const c = w * 0.2, q = w / 2;
-    prism(m, [[x - q + c, z - q], [x + q - c, z - q], [x + q, z - q + c], [x + q, z + q - c], [x + q - c, z + q], [x - q + c, z + q], [x - q, z + q - c], [x - q, z - q + c]], 12.6, h * 0.72);
-    prism(m, rect(x, z, w * 0.72, w * 0.72), 12.6 + h * 0.72, h * 0.28);
+    const oct: [number, number][] = [[x - q + c, z - q], [x + q - c, z - q], [x + q, z - q + c], [x + q, z + q - c], [x + q - c, z + q], [x - q + c, z + q], [x - q, z + q - c], [x - q, z - q + c]];
+    const up1 = h * 0.72;
+    prism(m, oct, 12.6, up1);
+    glassCurWall(oct, 12.6, up1);
+    const up2 = h * 0.28;
+    prism(m, rect(x, z, w * 0.72, w * 0.72), 12.6 + up1, up2);
+    glassCurWall(rect(x, z, w * 0.72, w * 0.72), 12.6 + up1, up2);
     const top = 12.6 + h;
+    /* metal crown: parapet, panelled mechanical floor, spire */
+    parapet(x, z, w * 0.72, w * 0.72, top + 0.3, '#e8d2b0');
     box(x, top, z, w * 0.5, 4, w * 0.5, '#5a5a78');
     cyl(x, top + 4, z, 0.5, 0.1, 18, '#dfd5db', 6);
     beacons.push(new THREE.Vector3(x, top + 22, z));
@@ -335,6 +561,8 @@ export function buildCity(scene: THREE.Scene): City {
     for (const [s, f] of tiers) {
       const tw = w * s, th = h * f;
       prism(m, rect(x, z, tw, tw), y, th);
+      /* floor-line ledges on the shaft */
+      for (let f = 1; f * 3.6 < th - 1; f++) ledgeRing(x, z, tw, tw, y + f * 3.6, fin);
       const n = Math.max(3, Math.round(tw / 5));
       for (let i = 0; i <= n; i++) {
         const o = -tw / 2 + (tw * i) / n;
@@ -351,6 +579,9 @@ export function buildCity(scene: THREE.Scene): City {
     cyl(x, y + h * 0.05, z, r * 0.7, r * 0.3, h * 0.06, '#d78a45', 8);
     cyl(x, y + h * 0.11, z, r * 0.2, 0.05, h * 0.14, '#f4d9a0', 6);
     beacons.push(new THREE.Vector3(x, y + h * 0.25, z));
+    box(x, y - 0.3, z, w * 0.28 + 0.8, 0.7, w * 0.28 + 0.8, fin);
+    box(x, y + h * 0.05, z, w * 0.14 + 0.55, 0.6, w * 0.14 + 0.55, '#c9984f');
+    shopfront(x, z, w + 0.4, w + 0.4);
     prism('shop', rect(x, z, w + 0.4, w + 0.4), 0.15, 5);
     solid(b, x, z, w, w, h * 0.16);
     solid(b, x, z, w * 0.78, w * 0.78, h);
@@ -361,12 +592,18 @@ export function buildCity(scene: THREE.Scene): City {
       [cx - 1.6 - g * 0.3, cz - 30 - g], [cx + 1.6 + g * 0.3, cz - 30 - g], [cx + 16 + g, cz + 26 + g], [cx - 16 - g, cz + 26 + g],
     ];
     prism('shop', wedge(0.25), 0.15, 5);
+    edgeBand(wedge(0.27), 1.8, 2.5, 0.1, '#a8dadd', 'shopglass', 0.03);
+    edgeBand(wedge(0.28), 3.55, 0.2, 0.16, '#ffb52e', 'trimglow', 0.05);
+    awningAlong(wedge(0.27), 3.3);
     prism('cream', wedge(0), 5, 14.4);
     prism('tan', wedge(0), 19.4, 50.4);
     prism('cream', wedge(0), 69.8, 7.2);
     for (const [y, g, h] of [[19, 0.6, 0.6], [69.4, 0.6, 0.6], [77, 1.6, 0.9], [77.9, 0.9, 0.8]] as const) {
       prism('plain', wedge(g), y, h);
     }
+    /* corner pilasters + floor-line ledges following the wedge */
+    for (const [vx, vz] of wedge(0)) box(vx, 5, vz, 0.7, 72, 0.7, '#e5cfae');
+    for (let f = 1; f <= 19; f++) edgeBand(wedge(0), 5 + f * 3.6 + 0.11, 0.22, 0.34, '#e5cfae', 'plain', 0);
     for (let k = 0; k < 7; k++) {
       const z0 = -30 + k * 8, w = 3.2 + ((k + 0.7) / 7) * 28.8;
       solid(b, cx, cz + z0 + 4, w, 8, 77);
@@ -483,6 +720,14 @@ export function buildCity(scene: THREE.Scene): City {
       for (const o of [-24, 0, 24]) {
         lamp(b, cx + o, cz - 35.2, 0, -1); lamp(b, cx + o, cz + 35.2, 0, 1);
         lamp(b, cx - 35.2, cz + o, -1, 0); lamp(b, cx + 35.2, cz + o, 1, 0);
+      }
+      /* bollards lining the pavement edges of every block */
+      {
+        const bm = new THREE.Matrix4();
+        for (const o of [-27, -18, -9, 0, 9, 18, 27]) for (const s of [-1, 1]) {
+          bolXforms.push(bm.clone().makeTranslation(cx + o, 0.15, cz + s * 34.6));
+          bolXforms.push(bm.clone().makeTranslation(cx + s * 34.6, 0.15, cz + o));
+        }
       }
       for (const o of [-13, 12]) {
         if (rnd() < 0.7) tree(b, cx + o, cz - 34.9, 0.8);
@@ -701,16 +946,58 @@ export function buildCity(scene: THREE.Scene): City {
       }
     }
 
+  /* deco facade is created here so its rnd() use cannot shift the layout seed */
+  mats.deco = facade('#cdb894', '#fbeccf', '#54748f', 'deco');
+  facadeMats.push(mats.deco as THREE.MeshToonMaterial);
   mats.glow = new THREE.MeshBasicMaterial({ vertexColors: true });
   mats.mark = toon({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   for (const [k, gs] of Object.entries(batch)) {
     const m = new THREE.Mesh(merge(gs), mats[k]);
-    const flat = k === 'mark' || k === 'glow' || k.startsWith('sig');
+    const flat = k === 'mark' || k === 'glow' || k === 'pool' || k.startsWith('sig');
     m.castShadow = !flat;
-    m.receiveShadow = !k.startsWith('sig');
+    m.receiveShadow = !k.startsWith('sig') && k !== 'pool';
     m.frustumCulled = false;
     scene.add(m);
     gs.forEach((g) => g.dispose());
+  }
+
+  /* ---------- instanced glass panes, lamps, bollards ---------- */
+  const buildInstanced = (geo: THREE.BufferGeometry, bucket: string, xs: THREE.Matrix4[], cast: boolean) => {
+    if (!xs.length) return;
+    const im = new THREE.InstancedMesh(geo, mats[bucket], xs.length);
+    xs.forEach((m, i) => im.setMatrixAt(i, m));
+    im.instanceMatrix.needsUpdate = true;
+    im.castShadow = cast;
+    im.receiveShadow = true;
+    im.frustumCulled = false;
+    scene.add(im);
+  };
+  const paneGeo = paint(new THREE.BoxGeometry(1, 1, 0.08), '#ffffff');
+  buildInstanced(paneGeo, 'shopglass', glassXforms, true);
+  buildInstanced(paneGeo, 'trimglow', litXforms, false);
+  if (lampXforms.length) {
+    const mn = new THREE.Matrix4(), q0 = new THREE.Quaternion();
+    const lampMeshes = (geo: THREE.BufferGeometry, bucket: string, cast: boolean) => {
+      const im = new THREE.InstancedMesh(geo, mats[bucket], lampXforms.length);
+      lampXforms.forEach((L, i) => {
+        q0.setFromAxisAngle(new THREE.Vector3(0, 1, 0), L.yaw);
+        mn.compose(new THREE.Vector3(L.x, 0.15, L.z), q0, new THREE.Vector3(1, 1, 1));
+        im.setMatrixAt(i, mn);
+      });
+      im.instanceMatrix.needsUpdate = true;
+      im.castShadow = cast; im.receiveShadow = true; im.frustumCulled = false;
+      scene.add(im);
+    };
+    lampMeshes(paint(new THREE.CylinderGeometry(0.09, 0.14, 6.4, 6).translate(0, 3.2, 0), '#35324a'), 'plain', true);
+    lampMeshes(paint(new THREE.BoxGeometry(0.12, 0.12, 2).translate(0, 6.35, 1), '#35324a'), 'plain', true);
+    lampMeshes(paint(new THREE.BoxGeometry(0.7, 0.14, 0.7).translate(0, 6.28, 1.8), '#ffe1a0'), 'glow', false);
+  }
+  if (bolXforms.length) {
+    const bolGeo = merge([
+      paint(new THREE.CylinderGeometry(0.16, 0.18, 0.85, 8).translate(0, 0.43, 0), '#3c3a46'),
+      paint(new THREE.CylinderGeometry(0.17, 0.17, 0.1, 8).translate(0, 0.8, 0), '#ffc14d'),
+    ]);
+    buildInstanced(bolGeo, 'plain', bolXforms, true);
   }
 
   /* ---------- water and distant skyline ---------- */
