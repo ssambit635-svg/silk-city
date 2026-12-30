@@ -49,7 +49,7 @@ export type LoadHooks = {
   poolCar?: (tpl: CarTemplate) => void;
 };
 
-const IGNORE_RE = /fabric|backdrop|studio|cyclorama|ground|sweep/i;
+const IGNORE_RE = /fabric|backdrop|studio|cyclorama|ground|sweep|shadow|plane|catcher|reflector/i;
 /** Backdrop/floor planes in some models must not become a "flying carpet" under the car. */
 function hideIgnored(root: THREE.Object3D) {
   root.traverse((o) => {
@@ -58,14 +58,37 @@ function hideIgnored(root: THREE.Object3D) {
 }
 /** Bounding box over visible meshes, skipping backdrop/floor pieces. */
 function measureBox(root: THREE.Object3D) {
-  const box = new THREE.Box3();
+  const boxes: THREE.Box3[] = [];
   const tmp = new THREE.Box3();
   root.traverse((o) => {
     if (o instanceof THREE.Mesh && !IGNORE_RE.test(o.name || '')) {
       o.geometry.computeBoundingBox();
-      if (o.geometry.boundingBox) box.union(tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld));
+      if (o.geometry.boundingBox) boxes.push(tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld).clone());
     }
   });
+  if (boxes.length >= 20) {
+    /* drop far-flung stray pieces (outlier prims sitting far from the main body) */
+    let main = boxes[0], mv = -1;
+    for (const b of boxes) {
+      const s = b.getSize(new THREE.Vector3());
+      const v = s.x * s.y * s.z;
+      if (v > mv) { mv = v; main = b; }
+    }
+    const c = main.getCenter(new THREE.Vector3());
+    const s = main.getSize(new THREE.Vector3());
+    const core = new THREE.Box3(
+      new THREE.Vector3(c.x - s.x * 0.9, c.y - s.y * 0.9, c.z - s.z * 0.9),
+      new THREE.Vector3(c.x + s.x * 0.9, c.y + s.y * 0.9, c.z + s.z * 0.9),
+    );
+    const box = new THREE.Box3();
+    let used = false;
+    for (const b of boxes) {
+      if (core.containsPoint(b.getCenter(new THREE.Vector3()))) { box.union(b); used = true; }
+    }
+    if (used) return box;
+  }
+  const box = new THREE.Box3();
+  for (const b of boxes) box.union(b);
   return box;
 }
 
@@ -126,8 +149,8 @@ function findNode(root: THREE.Object3D, pred: (n: string) => boolean): THREE.Obj
 /** Yaw whose direction is (sin yaw, cos yaw), or null when unknown. */
 function characterFacing(root: THREE.Object3D): number | null {
   root.updateMatrixWorld(true);
-  const foot = findNode(root, (n) => /(leftfoot|foot[._]l)/i.test(n) && !/toe/i.test(n));
-  const toe = findNode(root, (n) => /(lefttoe|toe[._]l)/i.test(n));
+  const foot = findNode(root, (n) => /(leftfoot|foot[._]l|[._]l_?foot)/i.test(n) && !/toe/i.test(n));
+  const toe = findNode(root, (n) => /(lefttoe|toe[._]l|[._]l_?toe)/i.test(n));
   if (!foot || !toe) return null;
   const a = foot.getWorldPosition(new THREE.Vector3());
   const b = toe.getWorldPosition(new THREE.Vector3());
@@ -146,8 +169,9 @@ function carFacing(root: THREE.Object3D): number | null {
   const rl = corner([/_rl$/, /^rl_/, /(^|[^a-z])rl([^a-z]|$)/, /(bk|back|rear)[^a-z]*l([^a-z]|$)/, /wheel[._]?bl/]);
   const rr = corner([/_rr$/, /^rr_/, /(^|[^a-z])rr([^a-z]|$)/, /(bk|back|rear)[^a-z]*r([^a-z]|$)/, /wheel[._]?br/]);
   if (fl && fr && rl && rr) {
-    const mid = (a: THREE.Object3D, b: THREE.Object3D) =>
-      a.getWorldPosition(new THREE.Vector3()).add(b.getWorldPosition(new THREE.Vector3())).multiplyScalar(0.5);
+    /* geometry centres, not node origins: USD/Blender exports often bake offsets into vertices */
+    const centre = (o: THREE.Object3D) => new THREE.Box3().setFromObject(o, false).getCenter(new THREE.Vector3());
+    const mid = (a: THREE.Object3D, b: THREE.Object3D) => centre(a).add(centre(b)).multiplyScalar(0.5);
     const f = mid(fl, fr), r = mid(rl, rr);
     const dx = f.x - r.x, dz = f.z - r.z;
     if (Math.hypot(dx, dz) > 0.1) return Math.atan2(dx, dz);
@@ -259,6 +283,10 @@ function rigWheels(outer: THREE.Object3D, model: THREE.Object3D): WheelRig[] {
       const steerAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(wrapperQ).applyQuaternion(inv);
       const wp = o.getWorldPosition(new THREE.Vector3());
       const lp = outer.worldToLocal(wp.clone());
+      /* wheel geometry baked far from the node origin would orbit the car when spun — leave static */
+      const bc = new THREE.Box3().setFromObject(o, false).getCenter(new THREE.Vector3());
+      const lc = outer.worldToLocal(bc);
+      if (lp.distanceTo(lc) > 0.45) return;
       rigs.push({ obj: o, q0: o.quaternion.clone(), axle, steerAxis, front: lp.z > 0 });
       return;
     }
@@ -335,10 +363,10 @@ export function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Hu
     for (const re of res) { const n = findNode(model, (x) => re.test(x)); if (n) return n; }
     return null;
   };
-  const legL = bone(/leftupleg|upleg_l|upper_leg\.l|upperleg_l|thigh_l|thigh\.l|left.*thigh|thigh.*left/i, /leg_l|left_?leg/i);
-  const legR = bone(/rightupleg|upleg_r|upper_leg\.r|upperleg_r|thigh_r|thigh\.r|right.*thigh|thigh.*right/i, /leg_r|right_?leg/i);
-  const armL = bone(/leftarm|upper_arm\.l|upperarm_l|arm_l/i, /left_?arm/i);
-  const armR = bone(/rightarm|upper_arm\.r|upperarm_r|arm_r/i, /right_?arm/i);
+  const legL = bone(/leftupleg|upleg_l|upper_leg\.l|upperleg_l|thigh_l|thigh\.l|left.*thigh|thigh.*left|l_?thigh/i, /leg_l|left_?leg|l_?calf/i);
+  const legR = bone(/rightupleg|upleg_r|upper_leg\.r|upperleg_r|thigh_r|thigh\.r|right.*thigh|thigh.*right|r_?thigh/i, /leg_r|right_?leg|r_?calf/i);
+  const armL = bone(/leftarm|upper_arm\.l|upperarm_l|arm_l|l_?upperarm/i, /left_?arm/i);
+  const armR = bone(/rightarm|upper_arm\.r|upperarm_r|arm_r|r_?upperarm/i, /right_?arm/i);
   const baseQ = new Map<THREE.Object3D, THREE.Quaternion>();
   [legL, legR, armL, armR].forEach((b) => { if (b) baseQ.set(b, b.quaternion.clone()); });
   const tmpQ = new THREE.Quaternion();

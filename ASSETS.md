@@ -4,7 +4,7 @@
 
 | File | Kahan use hota hai | Tumne diya |
 |------|--------------------|------------|
-| `goku/source/goku.fbx` + `goku/textures/` | **Hero character** + kuch pedestrians | `drip-goku-reupload.zip` (GitHub main se) |
+| `goku.glb` + `goku/textures/` | **Hero character** + kuch pedestrians | `drip-goku-reupload.zip` (GitHub main se) |
 | `gojo.glb` | Pedestrians (Goku ke saath mix) | `satoru-gojo.zip` ki `.blend` file ko yahin **Blender se GLB me convert** kiya (browser `.blend` nahi chala sakta) |
 | `corvette/zr1.glb` | sport cars + chase getaway car | `Chevrolet_Corvette_ZR1_C7.glb` (GitHub main se) |
 | `corvette/stingray.glb` | sedan, taxi, police cars | `Corvette_Stingray.glb` |

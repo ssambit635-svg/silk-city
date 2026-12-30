@@ -1,6 +1,6 @@
 {
-  "hero": "goku/source/goku.fbx",
-  "characters": ["goku/source/goku.fbx", "gojo.glb"],
+  "hero": "goku.glb",
+  "characters": ["goku.glb", "gojo.glb"],
   "cars": {
     "sport": "corvette/zr1.glb",
     "sedan": "corvette/stingray.glb",
