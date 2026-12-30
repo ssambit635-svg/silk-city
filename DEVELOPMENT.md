@@ -1,0 +1,112 @@
+# Wind Isle — Development Log
+
+An **original** open-world action game inspired by the *feel* of Ghost of Tsushima:
+a feudal-style island, a lone samurai-knight, horseback travel and wind-led
+exploration. **No assets, names, UI or logos from any existing game are used.**
+Everything here is procedural placeholder geometry until later phases.
+
+## Stack
+
+- **Vite 7 + TypeScript (strict) + Three.js 0.188**, vanilla TS entry (no framework).
+- Runs in the browser: desktop first, touch controls on Android Chrome.
+- `npm run dev` — explore. `npm run build` — `tsc --noEmit && vite build` must pass clean.
+
+## Folder layout
+
+```
+src/
+  config.ts            ALL tuning numbers (speeds, camera, gravity, day time...)
+  main.ts              entry point, boots Game
+  core/
+    game.ts            renderer/scene, wiring, mount logic, frame loop
+    input.ts           keyboard + mouse-look + touch feed → unified actions
+    camera.ts          third-person follow camera (pulls back on horseback)
+  world/
+    heightfield.ts     procedural island: noise → baked grid → heightAt/normalAt/moistureAt
+    terrain.ts         terrain mesh (biome vertex colours) + water plane
+    props.ts           instanced trees/rocks, huts, circle obstacles
+    sky.ts             sky dome shader, sun + hemisphere light, day/night (config.day.time)
+  player/
+    player.ts          placeholder samurai (capsule, straw hat, katana on back), on-foot movement
+  horse/
+    horse.ts           placeholder horse, sine gait, ride + recall AI
+  ui/
+    debug.ts           fps / speed / mounted / position overlay (toggle: `)
+    touch.ts           virtual joystick, look area, JUMP / MOUNT / SPRINT buttons
+index.html             canvas + HUD/touch markup + CSS
+DEVELOPMENT.md         this file
+```
+
+## Controls
+
+| Action | Desktop | Touch (Android) |
+| --- | --- | --- |
+| Move | WASD / arrows | left virtual joystick |
+| Sprint (foot) / Gallop (horse) | Shift (hold) | SPRINT button (hold) |
+| Jump (on foot) | Space | JUMP button |
+| Whistle / mount / dismount | F | MOUNT button |
+| Camera look | mouse (click canvas for pointer-lock, or drag) | drag right side of screen |
+| Debug overlay toggle | `` ` `` (backquote) | — (always available via keyboard/dev tools) |
+
+Horse gaits map from input magnitude: gentle joystick = walk, stick pushed = trot,
+stick + SPRINT (or Shift+W) = gallop. On keyboard: W = trot, Shift+W = gallop.
+
+**F behaviour** (the "whistle"): if the horse is far, it gallops/walks over to you
+and stops beside you, facing you. Press F again near it to mount; press F while
+riding to dismount (you step down on the horse's right).
+
+## Design decisions
+
+1. **One config file.** Every tuning number lives in `src/config.ts`. No magic
+   numbers scattered in gameplay code.
+2. **Actions, not keys.** `src/core/input.ts` exposes semantic actions
+   (`moveX/moveY`, `sprint`, jump/mount presses, look deltas). Keyboard, mouse and
+   touch all feed the same actions, so any future remapping is local to input.
+3. **Baked heightfield grid.** The analytic island height (value-noise fBm + island
+   falloff + NE ridge + flattened village plateau) is baked into a 257×257 grid.
+   Terrain mesh, walking, horse, props and camera all sample the *same* grid —
+   what you see is what you walk on. No floating props, no sunk feet.
+4. **Biomes from fields.** Grassland / forest-edge / rocky hills / coastline emerge
+   from height + slope + a moisture noise field, applied as terrain vertex colours
+   and used for prop placement density. No hand-placed zones.
+5. **Instancing for repeated props.** Trees/rocks are single `InstancedMesh` draws;
+   huts are merged vertex-coloured geometry. Target: 60 fps desktop, 30 fps on a
+   mid-range Android phone (instancing + capped pixel ratio + one shadow light).
+6. **Weighty horse.** Acceleration is capped (~3 m/s²) and turn rate drops with
+   speed (1.5 → 0.5 rad/s at gallop), so galloping feels massive, not twitchy.
+   The gait is sine math: hip swing + knee flex with phase offsets blended between
+   walk (4-beat) → trot (diagonal) → gallop (bounding) by speed, plus body pitch/bob.
+7. **Placeholder readability over fidelity (Phase 1).** The samurai is a capsule
+   with a straw hat and katana on his back; the horse is boxes/capsules with a
+   saddle. Silhouettes must read instantly; real models come later, on purpose.
+8. **Camera pulls back when mounted** (`config.camera.rideDistance` vs foot) and
+   never clips below terrain (ground-clamped every frame).
+9. **Day/night is one value.** `config.day.time` (0.25 sunrise, 0.5 noon,
+   0.75 sunset) drives sun position/colour, sky gradient, hemisphere light and fog.
+10. **Simple collisions in Phase 1.** Huts and big boulders register circle
+    obstacles; actors (radius-aware) get pushed out. Full collision arrives with
+    combat/interaction phases.
+
+## Phase 1 scope (done criteria)
+
+- [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water
+- [x] Instanced trees/rocks, wooden huts, gradient sky + sun, day/night via config
+- [x] On-foot: walk, sprint, jump, slope-aware terrain following
+- [x] Horse: whistle/recall, mount/dismount, walk/trot/gallop with weighty accel + turning
+- [x] Third-person camera (mouse/right-side touch), pulls back on horseback
+- [x] Touch: joystick + look area + jump/mount/sprint buttons
+- [x] Debug overlay: fps, speed, mounted state, position (`` ` `` toggles)
+- [x] `npm run build` passes with no TypeScript errors
+
+Explicitly **not** in Phase 1: combat, enemies, quests, menus, save systems,
+real character/horse models, swimming, climbing. Later phases, in that order of risk.
+
+## Lessons carried over (do not repeat)
+
+- Verify every external model actually appears on screen and animates before
+  shipping — never trust "it loaded" alone.
+- Keep the repo lean: no multi-MB asset dumps, no dead prototype files.
+- Controls must be verified in a real browser session (direction, inversion bugs
+  are invisible to unit tests).
+- One source of truth per system (config, heightfield, input actions) — no
+  parallel inconsistent copies.

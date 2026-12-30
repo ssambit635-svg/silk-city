@@ -1,0 +1,46 @@
+/*
+ * Debug overlay: fps, speed, mounted state, position. Toggle with ` (backquote).
+ */
+export interface DebugStats {
+  fps: number;
+  speed: number; // m/s
+  mounted: boolean;
+  gait: string; // on-foot gait label or horse gait
+  x: number;
+  y: number;
+  z: number;
+}
+
+export class DebugOverlay {
+  private el: HTMLElement;
+  visible = true;
+
+  constructor(el: HTMLElement) {
+    this.el = el;
+    this.render({
+      fps: 0,
+      speed: 0,
+      mounted: false,
+      gait: 'on foot',
+      x: 0,
+      y: 0,
+      z: 0,
+    });
+  }
+
+  toggle() {
+    this.visible = !this.visible;
+    this.el.classList.toggle('hidden', !this.visible);
+  }
+
+  render(s: DebugStats) {
+    if (!this.visible) return;
+    const kmh = Math.round(s.speed * 3.6);
+    this.el.innerHTML =
+      `<b>WIND ISLE</b> · debug \`<b>\`</b> to hide\n` +
+      `FPS      <b>${Math.round(s.fps)}</b>\n` +
+      `STATE    <b>${s.mounted ? 'RIDING' : 'ON FOOT'}</b> · ${s.gait}\n` +
+      `SPEED    <b>${s.speed.toFixed(1)} m/s</b> (${kmh} km/h)\n` +
+      `POS      x ${s.x.toFixed(1)} · y ${s.y.toFixed(1)} · z ${s.z.toFixed(1)}`;
+  }
+}

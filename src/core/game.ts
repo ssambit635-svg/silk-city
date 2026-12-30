@@ -1,0 +1,180 @@
+import * as THREE from 'three';
+import { CONFIG } from '../config';
+import { Input } from './input';
+import { FollowCamera } from './camera';
+import { Heightfield } from '../world/heightfield';
+import { buildTerrain } from '../world/terrain';
+import { buildProps, type CircleObstacle } from '../world/props';
+import { Sky } from '../world/sky';
+import { Player } from '../player/player';
+import { Horse } from '../horse/horse';
+import { DebugOverlay } from '../ui/debug';
+import { initTouch } from '../ui/touch';
+
+/*
+ * Wind Isle — Phase 1 movement sandbox.
+ * Owns the renderer/scene, the fixed module wiring, mount/whistle logic and
+ * the per-frame update order: input → actor(s) → camera → sky/shadows →
+ * debug overlay → render. See DEVELOPMENT.md for the full picture.
+ */
+export class Game {
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private input: Input;
+  private follow: FollowCamera;
+  private heights: Heightfield;
+  private player: Player;
+  private horse: Horse;
+  private sky: Sky;
+  private obstacles: CircleObstacle[];
+  private debug: DebugOverlay;
+
+  private clock = new THREE.Clock();
+  private raf = 0;
+  private fpsEma = 60;
+  private debugAcc = 0;
+  private mounted = false;
+  private disposed = false;
+
+  private tmpFwd = new THREE.Vector3();
+  private tmpRight = new THREE.Vector3();
+  private tmpWish = new THREE.Vector3();
+  private tmpSaddle = new THREE.Vector3();
+  private tmpFocus = new THREE.Vector3();
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, CONFIG.render.pixelRatioMax));
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+
+    this.heights = new Heightfield();
+    buildTerrain(this.heights, this.scene);
+    const props = buildProps(this.heights, this.scene);
+    this.obstacles = props.obstacles;
+
+    this.sky = new Sky(this.scene);
+    this.sky.bindFog(this.scene);
+
+    this.player = new Player(this.heights);
+    this.horse = new Horse(this.heights, CONFIG.spawn.x + 7, CONFIG.spawn.z - 5, Math.PI * 0.82);
+    this.scene.add(this.player.group);
+    this.scene.add(this.horse.group);
+
+    this.input = new Input(canvas);
+    this.follow = new FollowCamera(window.innerWidth / window.innerHeight);
+    this.debug = new DebugOverlay(document.getElementById('debug')!);
+    this.input.onToggleDebug = () => this.debug.toggle();
+    initTouch(this.input);
+
+    window.addEventListener('resize', this.onResize);
+    this.tmpFocus.copy(this.player.pos);
+    this.loop();
+  }
+
+  private onResize = () => {
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.follow.resize(window.innerWidth / window.innerHeight);
+  };
+
+  private handleMountToggle() {
+    if (!this.mounted) {
+      const dx = this.horse.pos.x - this.player.pos.x;
+      const dz = this.horse.pos.z - this.player.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= CONFIG.mount.range) {
+        this.mounted = true;
+        this.horse.setRidden();
+      } else {
+        // Whistle: the horse comes to you.
+        this.horse.recallTo(this.player.pos);
+      }
+    } else {
+      this.mounted = false;
+      this.horse.setFree();
+      // Step down on the horse's right side.
+      const rx = Math.cos(this.horse.yaw);
+      const rz = -Math.sin(this.horse.yaw);
+      this.player.placeOnGround(
+        this.horse.pos.x + rx * 1.8,
+        this.horse.pos.z + rz * 1.8,
+        this.heights,
+        this.horse.yaw,
+      );
+    }
+  }
+
+  private loop = () => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.loop);
+    const dt = Math.min(this.clock.getDelta(), 0.05);
+    if (dt > 0) this.fpsEma += (1 / dt - this.fpsEma) * 0.06;
+
+    this.input.update();
+    const [lookDX, lookDY] = this.input.consumeLook();
+    const jump = this.input.consumeJump();
+    if (this.input.consumeMount()) this.handleMountToggle();
+
+    // Camera-relative wish direction for the on-foot player / horse steering.
+    this.follow.forwardXZ(this.tmpFwd);
+    this.follow.rightXZ(this.tmpRight);
+    this.tmpWish
+      .set(0, 0, 0)
+      .addScaledVector(this.tmpFwd, this.input.moveY)
+      .addScaledVector(this.tmpRight, this.input.moveX);
+
+    if (!this.mounted) {
+      this.player.update(dt, this.tmpWish, this.input.sprint, jump, this.heights, this.obstacles);
+      this.horse.update(dt, null, this.heights, this.obstacles);
+      this.tmpFocus.copy(this.player.pos);
+    } else {
+      this.horse.update(
+        dt,
+        {
+          forward: Math.max(0, this.input.moveY),
+          turn: this.input.moveX,
+          gallop: this.input.sprint,
+        },
+        this.heights,
+        this.obstacles,
+      );
+      this.horse.saddle.getWorldPosition(this.tmpSaddle);
+      this.tmpSaddle.y -= 0.42; // sit into the saddle
+      this.player.setRiding(this.tmpSaddle, this.horse.yaw);
+      this.tmpFocus.copy(this.horse.pos);
+    }
+
+    this.follow.update(this.tmpFocus, this.mounted, lookDX, lookDY, dt, this.heights);
+    this.sky.updateShadowFocus(this.tmpFocus);
+
+    // Debug overlay at ~10 Hz (text churn every frame is wasteful).
+    this.debugAcc += dt;
+    if (this.debugAcc > 0.1) {
+      this.debugAcc = 0;
+      const speed = this.mounted ? this.horse.speed : this.player.speed;
+      const actor = this.mounted ? this.horse.pos : this.player.pos;
+      this.debug.render({
+        fps: this.fpsEma,
+        speed,
+        mounted: this.mounted,
+        gait: this.mounted ? this.horse.gait : this.player.grounded ? (speed > 5 ? 'sprinting' : speed > 0.6 ? 'walking' : 'standing') : 'jumping',
+        x: this.mounted ? this.horse.pos.x : actor.x,
+        y: this.mounted ? this.horse.pos.y : actor.y,
+        z: this.mounted ? this.horse.pos.z : actor.z,
+      });
+    }
+
+    this.renderer.render(this.scene, this.follow.camera);
+  };
+
+  dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener('resize', this.onResize);
+    this.input.dispose();
+    this.renderer.dispose();
+  }
+}
