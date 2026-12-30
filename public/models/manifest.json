@@ -2,12 +2,12 @@
   "hero": "goku/source/goku.fbx",
   "characters": ["goku/source/goku.fbx", "gojo.glb"],
   "cars": {
-    "sport": "corvette/zr1.usdz",
-    "sedan": "corvette/stingray.usdz",
-    "suv": "corvette/prerelease.usdz",
-    "taxi": "corvette/stingray.usdz",
-    "kei": "corvette/prerelease.usdz",
-    "police": "corvette/stingray.usdz"
+    "sport": "corvette/zr1.glb",
+    "sedan": "corvette/stingray.glb",
+    "suv": "corvette/prerelease.glb",
+    "taxi": "corvette/stingray.glb",
+    "kei": "corvette/prerelease.glb",
+    "police": "corvette/stingray.glb"
   },
   "carPool": []
 }

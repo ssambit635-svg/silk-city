@@ -6,9 +6,9 @@
 |------|--------------------|------------|
 | `goku/source/goku.fbx` + `goku/textures/` | **Hero character** + kuch pedestrians | `drip-goku-reupload.zip` (GitHub main se) |
 | `gojo.glb` | Pedestrians (Goku ke saath mix) | `satoru-gojo.zip` ki `.blend` file ko yahin **Blender se GLB me convert** kiya (browser `.blend` nahi chala sakta) |
-| `corvette/zr1.usdz` | sport cars + chase getaway car | `Chevrolet_Corvette_ZR1_C7.usdz` (GitHub main se) |
-| `corvette/stingray.usdz` | sedan, taxi, police cars | `Corvette_Stingray.usdz` |
-| `corvette/prerelease.usdz` | SUV + kei class cars | `chevrolet_corvette_c7_stingray_pre-release.usdz` |
+| `corvette/zr1.glb` | sport cars + chase getaway car | `Chevrolet_Corvette_ZR1_C7.glb` (GitHub main se) |
+| `corvette/stingray.glb` | sedan, taxi, police cars | `Corvette_Stingray.glb` |
+| `corvette/prerelease.glb` | SUV + kei class cars | `chevrolet_corvette_c7_stingray_pre-release.glb` |
 
 License note: ye tumne upload kiye hue models hain — inka asal license
 (tumhare source/sketchfab page) tum hi confirm kar sakte ho. Game me
@@ -25,7 +25,7 @@ Reference screenshots `reference/` folder me hain.
   swing deta hai: sprint pe swing tez + bada hota hai.
 
 ## Loader kya-kya support karta hai
-`.glb`, `.gltf`, `.fbx`, `.obj`, `.usdz/.usda/.usdc` — sab chalega.
+`.glb`, `.gltf`, `.fbx`, `.obj`, `.glb/.usda/.usdc` — sab chalega.
 `public/models/manifest.json` me naam likhte hi model game me aa jata hai:
 auto-scale, zameen pe alignment, car wheels spin + front steer (agar
 wheel alag nodes hon), spray-shop repaint (body/paint material ya sabse

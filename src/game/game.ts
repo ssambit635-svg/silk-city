@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { BLOCK_HALF, BRIDGE_END, BRIDGE_Z, EDGE, HALF, N, PITCH, blockPos, buildCity, nodePos } from './city';
 import type { Box, City, SignalState } from './city';
 import { makeCar, makeHuman, makeSword, randomOutfit } from './models';
-import { AssetLibrary, loadManifest } from './assets';
+import { AssetLibrary, carFromTemplate, characterFromTemplate, loadManifest, tintedCharacter } from './assets';
 import type { CarKind, CarModel, Human } from './models';
 import { Sound } from './sound';
 
@@ -62,6 +62,7 @@ export class Game {
   private hemi = new THREE.HemisphereLight('#cfe8ff', '#e8c9a8', 2.2);
   private city: City;
   private lib: AssetLibrary | null = null;
+  private heroSwapped = false;
   private sound = new Sound();
   private raf = 0;
   private last = 0;
@@ -355,34 +356,45 @@ export class Game {
   private async loadAssets() {
     const manifest = await loadManifest();
     if (!manifest) return;
-    const lib = await AssetLibrary.load(manifest);
+    const paintFor = (kind: CarKind) => kind === 'taxi' ? '#f3b63f' : kind === 'police' ? '#4a4f8f' : pick(PAINTS);
+    let charArrivals = 0;
+    /* hooks fire per-file as downloads finish: first models appear in
+       seconds instead of waiting for the slowest/biggest one */
+    const lib = await AssetLibrary.load(manifest, {
+      hero: (tpl) => {
+        if (this.heroSwapped) return;
+        this.heroSwapped = true;
+        const hero = characterFromTemplate(tpl);
+        this.scene.remove(this.hero.root);
+        this.hero = hero;
+        this.scene.add(hero.root);
+        this.addSword(hero);
+        hero.root.position.set(this.pl.x, this.pl.y, this.pl.z);
+        hero.root.rotation.y = this.pl.yaw;
+      },
+      character: (tpl) => {
+        const slot = charArrivals++;
+        this.peds.forEach((p, i) => {
+          if (slot > 0 && i % 2 !== slot % 2) return;
+          const nh = tintedCharacter(tpl);
+          this.scene.remove(p.h.root);
+          p.h = nh;
+          this.scene.add(nh.root);
+          nh.root.position.set(p.x, 0, p.z);
+          nh.root.rotation.y = p.yaw;
+        });
+      },
+      car: (kind, tpl) => {
+        for (const c of this.cars) {
+          if (c.kind !== kind) continue;
+          const nm = carFromTemplate(tpl, kind, paintFor(kind));
+          this.scene.remove(c.m.root);
+          c.m = nm;
+          this.scene.add(nm.root);
+        }
+      },
+    });
     this.lib = lib;
-    const hero = lib.makeHero();
-    if (hero) {
-      this.scene.remove(this.hero.root);
-      this.hero = hero;
-      this.scene.add(hero.root);
-      this.addSword(hero);
-      hero.root.position.set(this.pl.x, this.pl.y, this.pl.z);
-      hero.root.rotation.y = this.pl.yaw;
-    }
-    for (let i = 0; i < this.peds.length; i++) {
-      const p = this.peds[i];
-      const nh = lib.makeCharacter(true);
-      if (nh) {
-        this.scene.remove(p.h.root);
-        p.h = nh;
-        this.scene.add(nh.root);
-        nh.root.position.set(p.x, 0, p.z);
-        nh.root.rotation.y = p.yaw;
-      }
-      if (i % 6 === 5) await new Promise<void>((r) => requestAnimationFrame(() => r()));
-    }
-    for (const c of this.cars) {
-      const paint = c.kind === 'taxi' ? '#f3b63f' : c.kind === 'police' ? '#4a4f8f' : pick(PAINTS);
-      const nm = lib.makeCar(c.kind, paint);
-      if (nm) { this.scene.remove(c.m.root); c.m = nm; this.scene.add(nm.root); }
-    }
   }
   refreshHud() { this.pushHud(); }
   toMenu() { this.pause(); this.menu = true; }

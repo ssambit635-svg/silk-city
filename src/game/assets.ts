@@ -39,8 +39,15 @@ export async function loadManifest(): Promise<Manifest | null> {
   } catch { return null; }
 }
 
-type CharTemplate = { scene: THREE.Object3D; clips: THREE.AnimationClip[] };
-type CarTemplate = { scene: THREE.Object3D; forward?: string };
+export type CharTemplate = { scene: THREE.Object3D; clips: THREE.AnimationClip[] };
+export type CarTemplate = { scene: THREE.Object3D; forward?: string };
+/** Called the moment each file finishes loading, so models swap in progressively. */
+export type LoadHooks = {
+  hero?: (tpl: CharTemplate) => void;
+  character?: (tpl: CharTemplate) => void;
+  car?: (kind: CarKind, tpl: CarTemplate) => void;
+  poolCar?: (tpl: CarTemplate) => void;
+};
 
 const IGNORE_RE = /fabric|backdrop|studio|cyclorama|ground|sweep/i;
 /** Backdrop/floor planes in some models must not become a "flying carpet" under the car. */
@@ -68,17 +75,14 @@ function stripCameras(root: THREE.Object3D) {
   dead.forEach((o) => o.parent?.remove(o));
 }
 
-/** Convert PBR materials to the game's flat toon look. Returns paintable materials. */
+/** Convert PBR materials to the game's flat toon look. Returns original→converted map. */
 function toonify(root: THREE.Object3D) {
   const cache = new Map<THREE.Material, THREE.Material>();
-  const paintMats: THREE.MeshToonMaterial[] = [];
-  let bestPaint: THREE.MeshToonMaterial | null = null;
-  let bestVol = -1;
-  const convert = (m: THREE.Material) => {
+  const convert = (m: THREE.Material): THREE.Material => {
     const hit = cache.get(m);
     if (hit) return hit;
     const std = m as THREE.MeshStandardMaterial;
-    const isGlass = /glass|windshield|window/i.test(m.name || '');
+    const isGlass = /glass|windshield|window|tinted/i.test(m.name || '');
     let nm: THREE.Material;
     if (isGlass) {
       nm = new THREE.MeshBasicMaterial({
@@ -91,36 +95,26 @@ function toonify(root: THREE.Object3D) {
         color: std.color ? std.color.clone() : new THREE.Color('#ffffff'),
         map: std.map ?? undefined,
         emissive: std.emissive ? std.emissive.clone() : new THREE.Color('#000000'),
-        emissiveMap: (std as THREE.MeshStandardMaterial).emissiveMap ?? undefined,
+        emissiveMap: std.emissiveMap ?? undefined,
         emissiveIntensity: std.emissiveIntensity ?? 1,
         transparent: std.transparent,
         opacity: std.opacity,
       });
     }
     cache.set(m, nm);
-    if (/body|paint/i.test(m.name || '') && nm instanceof THREE.MeshToonMaterial) paintMats.push(nm);
     return nm;
   };
   root.traverse((o) => {
     if (o instanceof THREE.Mesh) {
-      const orig = o.material as THREE.Material;
-      const glass = /glass|windshield|window/i.test(orig.name || '');
-      o.material = convert(orig);
+      const orig = o.material as THREE.Material | THREE.Material[];
+      const names = (Array.isArray(orig) ? orig : [orig]).map((x) => x.name || '').join(' ');
+      const glass = /glass|windshield|window|tinted/i.test(names);
+      o.material = (Array.isArray(orig) ? orig.map(convert) : convert(orig)) as THREE.Material | THREE.Material[];
       o.castShadow = !glass;
       o.receiveShadow = true;
-      if (!glass && !/tire|tyre|wheel|rim/i.test(o.name || '')) {
-        o.geometry.computeBoundingBox();
-        const bb = o.geometry.boundingBox;
-        if (bb && o.material instanceof THREE.MeshToonMaterial) {
-          const s = bb.getSize(new THREE.Vector3());
-          const vol = s.x * s.y * s.z;
-          if (vol > bestVol) { bestVol = vol; bestPaint = o.material; }
-        }
-      }
     }
   });
-  if (!paintMats.length && bestPaint) paintMats.push(bestPaint);
-  return paintMats;
+  return cache;
 }
 
 function findNode(root: THREE.Object3D, pred: (n: string) => boolean): THREE.Object3D | null {
@@ -147,10 +141,10 @@ function carFacing(root: THREE.Object3D): number | null {
     for (const re of pats) { const n = findNode(root, (x) => re.test(x.toLowerCase())); if (n) return n; }
     return null;
   };
-  const fl = corner([/_fl$/, /^fl_/, /(^|[^a-z])fl([^a-z]|$)/, /ft[^a-z]*l([^a-z]|$)/, /front[^a-z]*l/]);
-  const fr = corner([/_fr$/, /^fr_/, /(^|[^a-z])fr([^a-z]|$)/, /ft[^a-z]*r([^a-z]|$)/, /front[^a-z]*r/]);
-  const rl = corner([/_rl$/, /^rl_/, /(^|[^a-z])rl([^a-z]|$)/, /(bk|back|rear)[^a-z]*l([^a-z]|$)/]);
-  const rr = corner([/_rr$/, /^rr_/, /(^|[^a-z])rr([^a-z]|$)/, /(bk|back|rear)[^a-z]*r([^a-z]|$)/]);
+  const fl = corner([/_fl$/, /^fl_/, /(^|[^a-z])fl([^a-z]|$)/, /ft[^a-z]*l([^a-z]|$)/, /front[^a-z]*l/, /wheel[._]?fl/]);
+  const fr = corner([/_fr$/, /^fr_/, /(^|[^a-z])fr([^a-z]|$)/, /ft[^a-z]*r([^a-z]|$)/, /front[^a-z]*r/, /wheel[._]?fr/]);
+  const rl = corner([/_rl$/, /^rl_/, /(^|[^a-z])rl([^a-z]|$)/, /(bk|back|rear)[^a-z]*l([^a-z]|$)/, /wheel[._]?bl/]);
+  const rr = corner([/_rr$/, /^rr_/, /(^|[^a-z])rr([^a-z]|$)/, /(bk|back|rear)[^a-z]*r([^a-z]|$)/, /wheel[._]?br/]);
   if (fl && fr && rl && rr) {
     const mid = (a: THREE.Object3D, b: THREE.Object3D) =>
       a.getWorldPosition(new THREE.Vector3()).add(b.getWorldPosition(new THREE.Vector3())).multiplyScalar(0.5);
@@ -184,28 +178,68 @@ function forwardYaw(cfg?: string): number | null {
 }
 
 type Norm = { outer: THREE.Group; chassis: THREE.Group; model: THREE.Object3D };
+type Prep = { facing: number | null; scale: number; offset: THREE.Vector3; paintOriginals: THREE.Material[] };
+const prepCache = new WeakMap<THREE.Object3D, Map<number, Prep>>();
+/**
+ * Measure a template ONCE (facing, scale, ground offset, paint materials)
+ * and cache it — measuring/bbox-ing every clone of a detailed model made
+ * the page freeze. Clones then reuse identical numbers.
+ */
+function prepare(scene: THREE.Object3D, target: number, byHeight: boolean, kind: 'car' | 'char', forwardCfg?: string): Prep {
+  let byTarget = prepCache.get(scene);
+  if (!byTarget) { byTarget = new Map(); prepCache.set(scene, byTarget); }
+  const hit = byTarget.get(target);
+  if (hit) return hit;
+  const facing = kind === 'car' ? (carFacing(scene) ?? forwardYaw(forwardCfg)) : characterFacing(scene);
+  const orient = new THREE.Group();
+  if (facing !== null) orient.rotation.y = -facing;
+  orient.add(scene);
+  orient.updateMatrixWorld(true);
+  let box = measureBox(orient);
+  if (box.isEmpty()) box.setFromObject(orient);
+  orient.remove(scene);
+  const size = box.getSize(new THREE.Vector3());
+  const denom = byHeight ? size.y : Math.max(size.x, size.z);
+  const scale = denom > 0 ? target / denom : 1;
+  const c = box.getCenter(new THREE.Vector3());
+  const offset = new THREE.Vector3(-c.x, -box.min.y, -c.z);
+  const paintOriginals: THREE.Material[] = [];
+  let best: THREE.Material | null = null;
+  let bestVol = -1;
+  scene.traverse((o) => {
+    if (o instanceof THREE.Mesh && !IGNORE_RE.test(o.name || '')) {
+      const mats = (Array.isArray(o.material) ? o.material : [o.material as THREE.Material]);
+      for (const m of mats) if (/body|paint|carpaint/i.test(m.name || '') && !paintOriginals.includes(m)) paintOriginals.push(m);
+      o.geometry.computeBoundingBox();
+      const bb = o.geometry.boundingBox;
+      if (bb && !/glass|windshield|window|tire|tyre|wheel|rim/i.test(o.name || '')) {
+        const s = bb.getSize(new THREE.Vector3());
+        const vol = s.x * s.y * s.z;
+        if (vol > bestVol) { bestVol = vol; best = mats.find((m) => !/glass|window/i.test(m.name || '')) ?? mats[0] ?? null; }
+      }
+    }
+  });
+  if (!paintOriginals.length && best) paintOriginals.push(best);
+  const prep: Prep = { facing, scale, offset, paintOriginals };
+  byTarget.set(target, prep);
+  return prep;
+}
+
 /** Orient (facing → +Z), scale to target size, centre XZ on origin, feet/wheels on y=0. */
-function normalize(model: THREE.Object3D, target: number, byHeight: boolean, facingYaw: number | null): Norm {
+function normalize(model: THREE.Object3D, prep: Prep): Norm {
   const outer = new THREE.Group();
   const chassis = new THREE.Group();
   const orient = new THREE.Group();
-  if (facingYaw !== null) orient.rotation.y = -facingYaw;
+  if (prep.facing !== null) orient.rotation.y = -prep.facing;
   const scaler = new THREE.Group();
+  scaler.scale.setScalar(prep.scale);
   const offset = new THREE.Group();
+  offset.position.copy(prep.offset);
   offset.add(model);
   scaler.add(offset);
   orient.add(scaler);
   chassis.add(orient);
   outer.add(chassis);
-  orient.updateMatrixWorld(true);
-  const box = measureBox(orient);
-  if (box.isEmpty()) box.setFromObject(orient);
-  const size = box.getSize(new THREE.Vector3());
-  const denom = byHeight ? size.y : Math.max(size.x, size.z);
-  const s = denom > 0 ? target / denom : 1;
-  scaler.scale.setScalar(s);
-  const c = box.getCenter(new THREE.Vector3());
-  offset.position.set(-c.x, -box.min.y, -c.z);
   return { outer, chassis, model };
 }
 
@@ -234,14 +268,15 @@ function rigWheels(outer: THREE.Object3D, model: THREE.Object3D): WheelRig[] {
   return rigs;
 }
 
-function carFromTemplate(tpl: CarTemplate, kind: CarKind, paint: string): CarModel {
+export function carFromTemplate(tpl: CarTemplate, kind: CarKind, paint: string): CarModel {
   const model = tpl.scene.clone(true);
   stripCameras(model);
   hideIgnored(model);
-  const paintMats = toonify(model);
+  const converted = toonify(model);
   const target = kind === 'kei' ? 3.7 : 4.5;
-  const facing = carFacing(model) ?? forwardYaw(tpl.forward);
-  const { outer, chassis } = normalize(model, target, false, facing);
+  const prep = prepare(tpl.scene, target, false, 'car', tpl.forward);
+  const paintMats = prep.paintOriginals.map((o) => converted.get(o)).filter((x): x is THREE.MeshToonMaterial => x instanceof THREE.MeshToonMaterial);
+  const { outer, chassis } = normalize(model, prep);
   const rigs = rigWheels(outer, model);
   const qs = new THREE.Quaternion();
   const qSteer = new THREE.Quaternion();
@@ -264,7 +299,7 @@ function carFromTemplate(tpl: CarTemplate, kind: CarKind, paint: string): CarMod
   };
 }
 
-function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Human {
+export function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Human {
   const model = skeletonClone(tpl.scene);
   stripCameras(model);
   hideIgnored(model);
@@ -278,8 +313,8 @@ function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Human {
       }
     });
   }
-  const facing = characterFacing(model);
-  const { outer, chassis } = normalize(model, 1.72, true, facing);
+  const prep = prepare(tpl.scene, 1.72, true, 'char');
+  const { outer, chassis } = normalize(model, prep);
   const mixer = new THREE.AnimationMixer(model);
   const actions = new Map<string, THREE.AnimationAction>();
   for (const clip of tpl.clips) {
@@ -340,6 +375,11 @@ function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Human {
   };
 }
 
+export function tintedCharacter(tpl: CharTemplate): Human {
+  const tint = new THREE.Color().setHSL(Math.random(), 0.45, 0.82);
+  return characterFromTemplate(tpl, tint);
+}
+
 export class AssetLibrary {
   hero: CharTemplate | null = null;
   characters: CharTemplate[] = [];
@@ -347,10 +387,10 @@ export class AssetLibrary {
   private pool: CarTemplate[] = [];
   private constructor() {}
 
-  static async load(m: Manifest): Promise<AssetLibrary> {
+  static async load(m: Manifest, hooks: LoadHooks = {}): Promise<AssetLibrary> {
     const lib = new AssetLibrary();
     const loader = new GLTFLoader();
-    const grab = async (file: string) => {
+    const grabOnce = async (file: string) => {
       const url = BASE + file;
       try {
         if (/\.fbx$/i.test(file)) {
@@ -369,18 +409,24 @@ export class AssetLibrary {
         return { scene: g.scene as THREE.Object3D, animations: g.animations };
       } catch { return null; }
     };
+    const cache = new Map<string, ReturnType<typeof grabOnce>>();
+    const grab = (file: string) => {
+      let p = cache.get(file);
+      if (!p) { p = grabOnce(file); cache.set(file, p); }
+      return p;
+    };
     const jobs: Promise<void>[] = [];
-    if (m.hero) jobs.push(grab(m.hero).then((g) => { if (g) lib.hero = { scene: g.scene, clips: g.animations }; }));
-    for (const f of m.characters ?? []) jobs.push(grab(f).then((g) => { if (g) lib.characters.push({ scene: g.scene, clips: g.animations }); }));
+    if (m.hero) jobs.push(grab(m.hero).then((g) => { if (g) { lib.hero = { scene: g.scene, clips: g.animations }; hooks.hero?.(lib.hero); } }));
+    for (const f of m.characters ?? []) jobs.push(grab(f).then((g) => { if (g) { const t: CharTemplate = { scene: g.scene, clips: g.animations }; lib.characters.push(t); hooks.character?.(t); } }));
     for (const [kind, e] of Object.entries(m.cars ?? {})) {
       const file = typeof e === 'string' ? e : e.f;
       const forward = typeof e === 'string' ? undefined : e.forward;
-      jobs.push(grab(file).then((g) => { if (g) lib.cars.set(kind as CarKind, { scene: g.scene, forward }); }));
+      jobs.push(grab(file).then((g) => { if (g) { const t: CarTemplate = { scene: g.scene, forward }; lib.cars.set(kind as CarKind, t); hooks.car?.(kind as CarKind, t); } }));
     }
     for (const e of m.carPool ?? []) {
       const file = typeof e === 'string' ? e : e.f;
       const forward = typeof e === 'string' ? undefined : e.forward;
-      jobs.push(grab(file).then((g) => { if (g) lib.pool.push({ scene: g.scene, forward }); }));
+      jobs.push(grab(file).then((g) => { if (g) { const t: CarTemplate = { scene: g.scene, forward }; lib.pool.push(t); hooks.poolCar?.(t); } }));
     }
     await Promise.all(jobs);
     return lib;
