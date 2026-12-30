@@ -1,0 +1,95 @@
+/*
+ * Wind Isle — ALL tuning lives here.
+ * Speeds, camera distances, gravity, gait speeds, world size, day time:
+ * if a number needs tweaking, it goes in this file (see DEVELOPMENT.md).
+ */
+export const CONFIG = {
+  world: {
+    size: 2048, // metres, square island diorama (~2 km x 2 km)
+    segments: 256, // terrain mesh resolution (segments per side)
+    seed: 1337,
+    waterLevel: 0,
+    bound: 990, // soft world bound for actors (metres from centre)
+  },
+  day: {
+    // 0..1 : 0.25 = sunrise, 0.5 = noon, 0.75 = sunset, 0 / 1 = midnight.
+    // Change this one value to jump to any time of day.
+    time: 0.62,
+  },
+  player: {
+    walkSpeed: 4.4,
+    sprintSpeed: 8.6,
+    acceleration: 42, // m/s^2 toward input velocity on foot
+    gravity: -17,
+    jumpVelocity: 6.4,
+    turnRate: 14, // rad/s facing damp on foot
+  },
+  horse: {
+    walkSpeed: 2.6,
+    trotSpeed: 7.2,
+    gallopSpeed: 15.5,
+    accel: 3.0, // m/s^2 while speeding up (weighty)
+    gallopAccel: 2.0,
+    brake: 7.5, // m/s^2 slowing down
+    turnRate: 1.5, // rad/s at low speed
+    turnRateAtGallop: 0.5, // rad/s flat out (wide, heavy turns)
+    walkJoystickMax: 0.45, // gamepad/joystick deflection below this = walk gait
+  },
+  camera: {
+    footDistance: 7.5,
+    rideDistance: 11.5, // pulls back while mounted
+    footHeight: 2.3,
+    rideHeight: 3.4,
+    pitchMin: -0.12,
+    pitchMax: 1.15,
+    followLerp: 7, // smoothing lambda
+    lookSensitivity: 0.0028,
+  },
+  mount: {
+    range: 5, // mount if the horse is within this distance (m)
+    whistleStopDistance: 3.4, // recalled horse stops this far from the player
+  },
+  shadow: {
+    mapSize: 2048,
+    extent: 95, // orthographic half-extent around the focus point
+  },
+  props: {
+    trees: 1150,
+    rocks: 280,
+    huts: 7,
+  },
+  spawn: { x: 0, z: 74 }, // village plateau
+  render: {
+    pixelRatioMax: 2,
+    fogNear: 140,
+    fogFar: 1500,
+  },
+} as const;
+
+/** Shortest-path angle damp helper shared by player/horse/camera code. */
+export function dampAngle(a: number, b: number, lambda: number, dt: number): number {
+  let d = (b - a) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return a + d * (1 - Math.exp(-lambda * dt));
+}
+
+export const wrapPi = (a: number): number => {
+  let d = a % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+};
+
+export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/** Frame-rate independent exponential damp. */
+export const damp = (a: number, b: number, lambda: number, dt: number) =>
+  a + (b - a) * (1 - Math.exp(-lambda * dt));
+
+export const smoothstep = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
