@@ -24,7 +24,7 @@ const skins = ['#f1bd97', '#c98a62', '#8d5a41', '#e5a882', '#6d4434'];
 const cloth = ['#e8604c', '#2d8a86', '#efac3d', '#5b4b9a', '#f3e2c7', '#c7486b', '#3f78b5', '#5b9a55'];
 const any = (a: string[]) => a[Math.floor(Math.random() * a.length)];
 export const randomOutfit = (): Outfit => ({
-  skin: any(skins), hair: any(['#33253a', '#6a3b2c', '#d49a4c', '#8b8291', '#1f1b2b']), top: any(cloth), trim: any(cloth),
+  skin: any(skins), hair: any(['#33253a', '#6a3b2c', '#d49a4c', '#8b8291', '#1f1b2b', '#f28bb4', '#6fb3e0', '#7fe0c3']), top: any(cloth), trim: any(cloth),
   legs: any(['#3b3a5a', '#59485a', '#a98a6c', '#2f4a5e']), shoes: any(['#f5e9d5', '#3a2f44', '#e8604c']),
 });
 
@@ -90,10 +90,11 @@ export function makeHuman(o: Outfit): Human {
 }
 
 /* ============================ VEHICLES ============================ */
-export type CarKind = 'sedan' | 'sport' | 'suv' | 'taxi' | 'police';
+export type CarKind = 'sedan' | 'sport' | 'suv' | 'taxi' | 'police' | 'kei';
 export type CarModel = {
   root: THREE.Group; chassis: THREE.Group; wheels: THREE.Group[]; driver: THREE.Mesh; cabin: THREE.Group;
   interior: THREE.Group; wheelRim: THREE.Mesh; tail: THREE.MeshBasicMaterial; bar?: THREE.MeshBasicMaterial[]; ink: THREE.Mesh;
+  setPaint: (c: string) => void;
 };
 const tyre = merge([
   paint(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 18).rotateZ(Math.PI / 2), '#2b2536'),
@@ -116,8 +117,8 @@ export function makeCar(kind: CarKind, color: string): CarModel {
   const root = new THREE.Group(), chassis = new THREE.Group(), cabin = new THREE.Group(), interior = new THREE.Group();
   root.add(chassis);
   chassis.add(cabin, interior);
-  const sport = kind === 'sport', suv = kind === 'suv';
-  const belt = sport ? 0.82 : suv ? 1.08 : 0.94, roof = sport ? 1.2 : suv ? 1.78 : 1.45;
+  const sport = kind === 'sport', suv = kind === 'suv', kei = kind === 'kei';
+  const belt = sport ? 0.82 : suv ? 1.08 : kei ? 1.0 : 0.94, roof = sport ? 1.2 : suv ? 1.78 : kei ? 1.6 : 1.45;
   const W = 1.86;
   const lower = extrude([[-2.2, 0.32], [2.2, 0.32], [2.24, 0.6], [2.12, belt - 0.16], [0.95, belt], [-1.5, belt + 0.02], [-2.18, belt - 0.03], [-2.26, 0.6]], W, 0.07, true);
   const bx = (x: number, y: number, z: number, w: number, h: number, d: number, c: string) => paint(new THREE.BoxGeometry(w, h, d).translate(x, y, z), c);
@@ -133,11 +134,24 @@ export function makeCar(kind: CarKind, color: string): CarModel {
   if (kind === 'taxi') for (let k = 0; k < 10; k++) for (const s of [-1, 1]) parts.push(bx(s * 0.945, 0.72 + (k % 2) * 0.09, -1 + k * 0.22, 0.03, 0.09, 0.22, INK));
   const shell = new THREE.Mesh(merge(parts), plainMat);
   shell.castShadow = shell.receiveShadow = true;
+  /* remember exactly which vertices carry the body paint so a spray shop
+     can recolour the car without repainting bumpers/trim */
+  const paintAttr = shell.geometry.getAttribute('color') as THREE.BufferAttribute;
+  const paintTarget = new THREE.Color(color);
+  const paintMask = new Uint8Array(paintAttr.count);
+  for (let i = 0; i < paintAttr.count; i++) {
+    if (Math.abs(paintAttr.getX(i) - paintTarget.r) < 0.002 && Math.abs(paintAttr.getY(i) - paintTarget.g) < 0.002 && Math.abs(paintAttr.getZ(i) - paintTarget.b) < 0.002) paintMask[i] = 1;
+  }
+  const setPaint = (c: string) => {
+    const nc = new THREE.Color(c);
+    for (let i = 0; i < paintAttr.count; i++) if (paintMask[i]) paintAttr.setXYZ(i, nc.r, nc.g, nc.b);
+    paintAttr.needsUpdate = true;
+  };
   const ink = new THREE.Mesh(shell.geometry, inkCar);
   chassis.add(shell, ink);
 
-  const back = suv ? -2 : sport ? -1.55 : -1.45, front = sport ? 1.0 : 0.95;
-  const rb = suv ? -1.85 : -0.95, rf = suv ? 0.3 : 0.15;
+  const back = suv ? -2 : kei ? -1.95 : sport ? -1.55 : -1.45, front = sport ? 1.0 : 0.95;
+  const rb = suv ? -1.85 : kei ? -1.8 : -0.95, rf = suv ? 0.3 : kei ? 0.55 : 0.15;
   const glass = new THREE.Mesh(extrude([[back, belt - 0.02], [front, belt - 0.02], [rf, roof - 0.05], [rb, roof - 0.05]], W - 0.24, 0.05), glassMat);
   const top = [bx(0, roof, (rb + rf) / 2, W - 0.32, 0.07, rf - rb + 0.1, color)];
   for (const s of [-1, 1]) {
@@ -195,5 +209,6 @@ export function makeCar(kind: CarKind, color: string): CarModel {
     return g;
   });
   root.userData.eye = eye;
-  return { root, chassis, wheels, driver, cabin, interior, wheelRim, tail, bar, ink };
+  if (kei) root.scale.setScalar(0.9);
+  return { root, chassis, wheels, driver, cabin, interior, wheelRim, tail, bar, ink, setPaint };
 }

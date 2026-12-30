@@ -68,6 +68,14 @@ button:focus-visible { outline: 3px solid var(--cream); outline-offset: 3px; }
 }
 @media (pointer: coarse) and (max-height: 480px) { .radar { left: 190px; top: auto; bottom: 14px; width: 104px; } .speed { bottom: 24px; right: 190px; } }
 
+.mArrow { position: absolute; left: 50%; bottom: 25%; font-size: 26px; line-height: 1; color: var(--gold); transform-origin: center; transition: transform .12s linear; }
+.photoHint { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); font-size: 13px; letter-spacing: .14em; color: var(--cream); background: rgb(42 32 56 / .55); padding: 7px 16px; border-radius: 999px; pointer-events: none; }
+.menuHint { font-size: 14px !important; opacity: .8; margin-top: 14px !important; }
+.btnCol { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.btnCol button { min-width: 240px; }
+.overlay button.ghost { background: transparent; color: var(--cream); border-color: var(--cream); box-shadow: 0 5px 0 var(--ink); font-size: 19px; padding: 11px 30px; }
+.overlay button.ghost:hover { background: rgb(255 243 220 / .14); }
+
 @keyframes blink { 50% { opacity: .35; } }
 @keyframes toast { 0% { opacity: 0; scale: .8; } 8%, 82% { opacity: 1; scale: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .toast, .stars.searching { animation: none; } }

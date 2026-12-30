@@ -9,7 +9,7 @@ export const ROAD_HALF = 9;
 export const BLOCK_HALF = PITCH / 2 - ROAD_HALF;
 export const EDGE = HALF + 10;
 export const BRIDGE_Z = 45;
-export const BRIDGE_END = 590;
+export const BRIDGE_END = 642;
 export const nodePos = (i: number) => -HALF + i * PITCH;
 export const blockPos = (i: number) => -HALF + PITCH / 2 + i * PITCH;
 
@@ -126,7 +126,7 @@ export type City = {
   extras: Box[];
   parkBlocks: Set<number>;
   mapCanvas: HTMLCanvasElement;
-  update: (t: number, axis: SignalState) => void;
+  update: (t: number, axis: SignalState, night?: number) => void;
 };
 export type SignalState = { x: 'g' | 'y' | 'r'; z: 'g' | 'y' | 'r' };
 
@@ -143,7 +143,8 @@ export function buildCity(scene: THREE.Scene): City {
     teal: facade('#2f8286', '#d8e8d8', '#8fe0cb', 'glass'),
     violet: facade('#66529a', '#e3cfe6', '#d59ed0', 'glass'),
   };
-  const shopNames = ['DELI', 'BOOKS', 'PIZZA', 'BARBER', 'COFFEE', 'VINYL', 'FLOWERS', 'DINER'];
+  const facadeMats = Object.values(mats) as THREE.MeshToonMaterial[];
+  const shopNames = ['RAMEN', 'SUSHI', 'MANGA', 'ARCADE', 'NEKO CAFE', 'SODA', 'BONSAI', 'KARAOKE'];
   const shopCols = ['#e8604c', '#2d8a86', '#efac3d', '#5b4b9a', '#c7486b', '#3f78b5', '#5b9a55', '#d9773b'];
   mats.shop = toon({
     vertexColors: true,
@@ -229,7 +230,7 @@ export function buildCity(scene: THREE.Scene): City {
   /* ---------- props ---------- */
   function tree(b: number, x: number, z: number, s = 1) {
     cyl(x, 0.1, z, 0.22 * s, 0.14 * s, 2.7 * s, '#75503f', 6);
-    const cols = ['#e79a3e', '#d9793a', '#7fa04a', '#94ab4d'];
+    const cols = ['#e79a3e', '#d9793a', '#7fa04a', '#94ab4d', '#f4a9c4', '#f7c3d9'];
     const col = choose(cols);
     for (let k = 0; k < 4; k++) {
       const g = new THREE.IcosahedronGeometry(rr(1, 1.5) * s, 1);
@@ -398,9 +399,43 @@ export function buildCity(scene: THREE.Scene): City {
       cyl(cx, 3.7, cz, 2, 2, 0.15, '#8fdcdc', 14);
       solid(b, cx, cz, 12.4, 12.4, 1.2);
     }
+    /* vermillion torii gate across the north path + stone lanterns */
+    for (const q of [-3.4, 3.4]) {
+      cyl(cx + q, 0.15, cz - 27, 0.55, 0.42, 6.4, '#d83a26', 10);
+      box(cx + q, 0.15, cz - 27, 1.5, 0.4, 1.5, '#7d6b78');
+    }
+    box(cx, 6.1, cz - 27, 12.5, 0.7, 1, '#d83a26');
+    box(cx - 6.1, 6.35, cz - 27, 1.8, 0.5, 0.9, '#b92c1c');
+    box(cx + 6.1, 6.35, cz - 27, 1.8, 0.5, 0.9, '#b92c1c');
+    box(cx, 4.9, cz - 27, 9.4, 0.55, 0.8, '#c23322');
+    box(cx, 5.5, cz - 27, 0.7, 1.1, 0.85, '#a5281a');
+    solid(b, cx - 3.4, cz - 27, 1.6, 1.6, 6.4, true); solid(b, cx + 3.4, cz - 27, 1.6, 1.6, 6.4, true);
+    for (const q of [-16, 16]) for (const e of [-1, 1]) {
+      const lx = cx + e * 4.2, lz = cz + q;
+      cyl(lx, 0.15, lz, 0.42, 0.3, 0.5, '#9a8a94', 6);
+      cyl(lx, 0.6, lz, 0.16, 0.13, 1.1, '#9a8a94', 6);
+      add('glow', paint(new THREE.BoxGeometry(0.62, 0.55, 0.62).translate(lx, 1.95, lz), '#ffe1a0'));
+      cyl(lx, 2.25, lz, 0.62, 0.08, 0.55, '#5b4a5e', 4);
+      solid(b, lx, lz, 0.7, 0.7, 2.4, true);
+    }
+    if (!arch) {
+      /* little pagoda in the fountain park corner */
+      const px = cx + 23, pz = cz + 23;
+      box(px, 0.15, pz, 8, 2.2, 8, '#b99379');
+      let py = 2.35;
+      for (let k = 0; k < 3; k++) {
+        const w = 6.4 - k * 1.5;
+        box(px, py, pz, w, 1.9, w, k === 1 ? '#d83a26' : '#f2dfc2');
+        add('plain', paint(new THREE.ConeGeometry(w * 0.95, 1.5, 4).rotateY(Math.PI / 4).translate(px, py + 2.6, pz), '#2f6f78'));
+        py += 3.4;
+      }
+      cyl(px, py, pz, 0.09, 0.05, 2.4, '#e6a54f', 6);
+      solid(b, px, pz, 8, 8, 12);
+    }
     for (let k = 0; k < 22; k++) {
       const x = rr(-28, 28), z = rr(-28, 28);
       if (Math.abs(x) < 5 || Math.abs(z) < 5 || Math.hypot(x, z) < 16) continue;
+      if (Math.hypot(x - 23, z - 23) < 8) continue;
       tree(b, cx + x, cz + z, rr(1.1, 1.7));
     }
     for (const q of [-1, 1]) for (const e of [-18, 18]) {
@@ -463,6 +498,33 @@ export function buildCity(scene: THREE.Scene): City {
     m.rotation.y = r;
     scene.add(m);
     screens.push(m);
+  });
+  /* vertical neon signs on downtown corners — pure anime city energy */
+  const neonDefs: [string, string][] = [['RAMEN', '#ff5f8f'], ['SUSHI', '#37c8d9'], ['ARCADE', '#9a7bff'], ['KARAOKE', '#ffb52e'], ['MANGA', '#ff7a59'], ['NEKO', '#5fd68a']];
+  const neonMats = neonDefs.map(([word, col]) => {
+    const tex = canvasTex(128, 512, (c) => {
+      c.fillStyle = '#241d33'; c.fillRect(0, 0, 128, 512);
+      c.strokeStyle = col; c.lineWidth = 6; c.strokeRect(7, 7, 114, 498);
+      c.fillStyle = col; c.font = '900 62px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      const letters = word.split('');
+      letters.forEach((ch, k) => c.fillText(ch, 64, 62 + k * ((512 - 110) / Math.max(1, letters.length - 1 || 1))));
+      c.fillStyle = '#fff3dc'; c.beginPath(); c.arc(64, 478, 13, 0, 7); c.fill();
+    });
+    return new THREE.MeshBasicMaterial({ map: tex, fog: false });
+  });
+  const neonSpots: [number, number][] = [[2, 3], [4, 3], [3, 2], [3, 4], [4, 4], [2, 4], [5, 3], [3, 5]];
+  neonSpots.forEach(([ni, nj], k) => {
+    const x = nodePos(ni) + 13, z = nodePos(nj) + 13;
+    cyl(x, 0.15, z, 0.22, 0.16, 8.5, '#35324a', 8);
+    box(x, 8.2, z, 1.6, 0.35, 0.35, '#35324a');
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 9.2), neonMats[k % neonMats.length]);
+    sign.position.set(x, 7.4, z);
+    sign.rotation.y = Math.atan2(nodePos(ni) - x, nodePos(nj) - z);
+    scene.add(sign);
+    const back = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 9.2), new THREE.MeshBasicMaterial({ color: '#241d33', fog: false }));
+    back.position.set(x - Math.sin(sign.rotation.y) * 0.09, 7.4, z - Math.cos(sign.rotation.y) * 0.09);
+    back.rotation.y = sign.rotation.y + Math.PI;
+    scene.add(back);
   });
 
   /* ---------- ground, markings, quay ---------- */
@@ -530,6 +592,23 @@ export function buildCity(scene: THREE.Scene): City {
     add('plain', paint(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 90, 0.35, 6), '#51465c'));
   }
 
+  /* visible end barrier — the deck stops here instead of road vanishing */
+  for (let k = 0; k < 9; k++) {
+    const col = k % 2 ? '#f5e6cc' : '#e8604c';
+    box(645, 0.15, BRIDGE_Z - 8 + k * 2, 1.1, 1.05, 2, col);
+    box(645, 1.2, BRIDGE_Z - 8 + k * 2, 1.15, 0.16, 2.02, '#3a3047');
+  }
+  const endSignTex = canvasTex(1024, 192, (c) => {
+    c.fillStyle = '#2a2038'; c.fillRect(0, 0, 1024, 192);
+    c.fillStyle = '#ffc14d'; c.font = '900 92px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('BRIDGE CLOSED', 512, 100);
+  });
+  const endSign = new THREE.Mesh(new THREE.PlaneGeometry(11, 2.1), new THREE.MeshBasicMaterial({ map: endSignTex, fog: false }));
+  endSign.position.set(643.6, 3.1, BRIDGE_Z);
+  endSign.rotation.y = -Math.PI / 2;
+  scene.add(endSign);
+  for (const s of [-1, 1]) cyl(644, 0, BRIDGE_Z + s * 8.6, 0.18, 0.14, 4.4, '#35324a', 8);
+
   /* ---------- traffic signals: one emissive material per axis and colour ---------- */
   const on = { g: '#5dffa0', y: '#ffd04f', r: '#ff5548' }, off = { g: '#18402d', y: '#493a17', r: '#4d1a1c' };
   const sig: Record<string, THREE.MeshBasicMaterial> = {};
@@ -575,7 +654,8 @@ export function buildCity(scene: THREE.Scene): City {
     }
   });
   wt.repeat.set(90, 90);
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(3600, 3600).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: wt }));
+  const waterMat = new THREE.MeshBasicMaterial({ map: wt });
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(3600, 3600).rotateX(-Math.PI / 2), waterMat);
   water.position.y = -3;
   scene.add(water);
   const far: THREE.BufferGeometry[] = [];
@@ -584,6 +664,37 @@ export function buildCity(scene: THREE.Scene): City {
     far.push(paint(new THREE.BoxGeometry(rr(25, 60), h, 30).rotateY(-a + Math.PI / 2).translate(Math.cos(a) * r, h / 2 - 3, Math.sin(a) * r), '#c07a86'));
   }
   scene.add(new THREE.Mesh(merge(far), new THREE.MeshBasicMaterial({ vertexColors: true })));
+
+  /* distant anime mountains, Mt. Fuji big to the north-west */
+  const fuji = (x: number, z: number, r: number, h: number, col: string) => {
+    const mtn = new THREE.Mesh(new THREE.ConeGeometry(r, h, 9, 1).translate(x, h / 2 - 6, z), new THREE.MeshBasicMaterial({ color: col, fog: false }));
+    scene.add(mtn);
+    const snow = new THREE.Mesh(new THREE.ConeGeometry(r * 0.34, h * 0.34, 9, 1).translate(x, h - 6 - h * 0.17, z), new THREE.MeshBasicMaterial({ color: '#fff1e0', fog: false }));
+    scene.add(snow);
+  };
+  fuji(-760, -680, 400, 310, '#6f6aa8');
+  fuji(880, -560, 330, 230, '#7d76b4');
+  fuji(-920, 480, 300, 200, '#8779ad');
+  fuji(760, 820, 360, 240, '#756da9');
+
+  /* drifting Ghibli-style cumulus clouds with pink-lit bellies */
+  const cloudParts: THREE.BufferGeometry[] = [];
+  const blob = (x: number, y: number, z: number, r: number, col: string) =>
+    cloudParts.push(paint(new THREE.SphereGeometry(r, 10, 8).scale(1.35, 0.55, 1).translate(x, y, z), col));
+  blob(0, 0, 0, 6, '#ffffff'); blob(-7, -0.6, 1, 4.4, '#ffffff'); blob(7.5, -0.4, -1, 4.8, '#fff6ee');
+  blob(-3, 2.2, -1, 4.6, '#ffffff'); blob(4, 1.8, 1.5, 4, '#ffffff'); blob(0, -2.4, 0, 5.2, '#ffd9d4');
+  const cloudGeo = merge(cloudParts);
+  const cloudMat = toon({ vertexColors: true }); cloudMat.fog = false;
+  const clouds: { m: THREE.Mesh; baseX: number; speed: number }[] = [];
+  for (let k = 0; k < 16; k++) {
+    const m = new THREE.Mesh(cloudGeo, cloudMat);
+    const a = rr(0, Math.PI * 2), rad = rr(240, 820);
+    m.position.set(Math.cos(a) * rad, rr(185, 285), Math.sin(a) * rad - 80);
+    m.scale.setScalar(rr(1.6, 3.6));
+    m.rotation.y = rr(0, Math.PI * 2);
+    scene.add(m);
+    clouds.push({ m, baseX: m.position.x, speed: rr(1.2, 3.2) });
+  }
 
   const beaconMat = new THREE.PointsMaterial({ color: '#ff5a4a', size: 5, transparent: true, depthWrite: false });
   scene.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints(beacons), beaconMat));
@@ -611,11 +722,19 @@ export function buildCity(scene: THREE.Scene): City {
 
   return {
     blocks, extras, parkBlocks, mapCanvas,
-    update(t, s) {
+    update(t, s, night = 0) {
       wt.offset.set(t * 0.012, t * 0.02);
       beaconMat.opacity = Math.sin(t * 3) > 0 ? 1 : 0.15;
       screens.forEach((_, k) => { adMats[k].map!.offset.x = Math.floor(t * 0.12 + k * 0.3) + THREE.MathUtils.smoothstep((t * 0.12 + k * 0.3) % 1, 0.8, 1); });
       for (const ax of ['x', 'z'] as const) for (const c of ['r', 'y', 'g'] as const) sig[ax + c].color.set(s[ax] === c ? on[c] : off[c]);
+      /* day/sunset/night mood: windows glow up, water cools, signs pulse */
+      const win = 0.75 + night * 1.25;
+      facadeMats.forEach((m) => { m.emissiveIntensity = win; });
+      (mats.shop as THREE.MeshToonMaterial).emissiveIntensity = 0.22 + night * 0.55;
+      (mats.glow as THREE.MeshBasicMaterial).color.setScalar(1 + night * 1.1);
+      waterMat.color.setRGB(1 - night * 0.5, 1 - night * 0.42, 1 - night * 0.08);
+      neonMats.forEach((m, k) => m.color.setScalar((0.9 + 0.1 * Math.sin(t * 2.1 + k * 1.7)) * (1 + night * 0.45)));
+      for (const c of clouds) c.m.position.x = (((c.baseX + t * c.speed + 950) % 1900) + 1900) % 1900 - 950;
     },
   };
 }

@@ -39,7 +39,7 @@ export class Sound {
   }
   toggle() {
     this.muted = !this.muted;
-    if (this.ctx) this.master.gain.value = this.muted ? 0 : 0.5;
+    if (this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.5, this.ctx.currentTime, 0.03);
   }
   quiet() {
     if (!this.ctx) return;
