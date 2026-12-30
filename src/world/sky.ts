@@ -32,7 +32,7 @@ void main() {
 const DAY = {
   top: new THREE.Color('#4f8fc9'),
   horizon: new THREE.Color('#cfe4ef'),
-  sun: new THREE.Color('#fff1d6'),
+  sun: new THREE.Color('#ffd9a8'), // warmer than pure white
   fog: new THREE.Color('#c3d9e6'),
 };
 const DUSK = {
@@ -47,6 +47,9 @@ const NIGHT = {
   sun: new THREE.Color('#8fa8d8'),
   fog: new THREE.Color('#22304a'),
 };
+
+const DAY_GROUND = new THREE.Color('#66796a'); // cool grey-green bounce
+const NIGHT_GROUND = new THREE.Color('#2e3a44');
 
 export class Sky {
   readonly sun: THREE.DirectionalLight;
@@ -95,31 +98,33 @@ export class Sky {
     scene.add(this.sun);
     scene.add(this.sun.target);
 
-    this.hemi = new THREE.HemisphereLight('#bcd8ff', '#5f7050', 0.8);
+    this.hemi = new THREE.HemisphereLight('#bcd8ff', '#5f7268', 0.8); // cool ground vs warm sun = contrast
     scene.add(this.hemi);
 
-    scene.fog = new THREE.Fog(new THREE.Color('#c3d9e6'), CONFIG.render.fogNear, CONFIG.render.fogFar);
+    scene.fog = new THREE.FogExp2(new THREE.Color('#c3d9e6'), CONFIG.atmosphere.fogDensity);
     this.applyTime(CONFIG.day.time);
   }
 
   applyTime(t: number): void {
     // phi: 0 at sunrise, PI/2 at noon, PI at sunset, -PI/2 at midnight.
     const phi = (t - 0.25) * Math.PI * 2;
-    const elev = Math.sin(phi); // -1..1
+    const elevRaw = Math.sin(phi); // -1..1, drives day/night blending
+    const elev = elevRaw * CONFIG.atmosphere.sunElevationScale; // lower arc → longer shadows
     const azim = Math.cos(phi);
     this.sunDir.set(azim * 0.85, Math.max(elev, -0.6), 0.42).normalize();
 
-    const dayF = clamp((elev - -0.06) / 0.4, 0, 1); // 0 night → 1 day
-    const duskF = clamp(1 - Math.abs(elev - 0.12) / 0.22, 0, 1) * (1 - dayF * 0.35);
+    const dayF = clamp((elevRaw - -0.06) / 0.4, 0, 1); // 0 night → 1 day
+    const duskF = clamp(1 - Math.abs(elevRaw - 0.12) / 0.22, 0, 1) * (1 - dayF * 0.35);
 
     const top = this.uniforms.topColor.value.copy(NIGHT.top).lerp(DAY.top, dayF).lerp(DUSK.top, duskF * 0.6);
     const horizon = this.uniforms.horizonColor.value.copy(NIGHT.horizon).lerp(DAY.horizon, dayF).lerp(DUSK.horizon, duskF);
     this.uniforms.sunColor.value.copy(NIGHT.sun).lerp(DAY.sun, dayF).lerp(DUSK.sun, duskF);
 
     this.sun.color.copy(this.uniforms.sunColor.value);
-    this.sun.intensity = 0.12 + dayF * 2.9;
+    this.sun.intensity = 0.12 + dayF * 3.1;
     this.hemi.intensity = 0.22 + dayF * 0.75;
     this.hemi.color.copy(top).lerp(new THREE.Color('#ffffff'), 0.35);
+    this.hemi.groundColor.copy(NIGHT_GROUND).lerp(DAY_GROUND, dayF);
 
     const fog = (this.sunFogTarget = this.sunFogTarget ?? new THREE.Color());
     fog.copy(NIGHT.fog).lerp(DAY.fog, dayF).lerp(DUSK.fog, duskF * 0.8);

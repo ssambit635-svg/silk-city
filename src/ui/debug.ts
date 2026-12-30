@@ -3,6 +3,7 @@
  */
 export interface DebugStats {
   fps: number;
+  drawCalls?: number;
   speed: number; // m/s
   mounted: boolean;
   gait: string; // on-foot gait label or horse gait
@@ -39,6 +40,7 @@ export class DebugOverlay {
     this.el.innerHTML =
       `<b>WIND ISLE</b> · debug \`<b>\`</b> to hide\n` +
       `FPS      <b>${Math.round(s.fps)}</b>\n` +
+      (s.drawCalls !== undefined ? `DRAW     calls <b>${s.drawCalls}</b>\n` : '') +
       `STATE    <b>${s.mounted ? 'RIDING' : 'ON FOOT'}</b> · ${s.gait}\n` +
       `SPEED    <b>${s.speed.toFixed(1)} m/s</b> (${kmh} km/h)\n` +
       `POS      x ${s.x.toFixed(1)} · y ${s.y.toFixed(1)} · z ${s.z.toFixed(1)}`;

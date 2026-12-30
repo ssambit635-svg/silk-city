@@ -87,6 +87,40 @@ riding to dismount (you step down on the horse's right).
     obstacles; actors (radius-aware) get pushed out. Full collision arrives with
     combat/interaction phases.
 
+## Visual pass (Phase 1.5)
+
+Controls, camera rig and HUD layout are unchanged in this pass (the debug
+overlay gained one line: live draw calls). All changes are in `src/world`
+plus `src/config.ts` values (`grass`, `atmosphere`).
+
+- **Terrain**: multi-octave heightfield now has rolling hills, two ridges
+  (NE + NW), a finer detail octave, and a broad shallow **valley** easing
+  into the flat village green at spawn. Vertex colours blend smoothly by
+  height/slope/moisture: seabed → sand → grass → forest floor → earth →
+  rock → scree, with no hard band edges.
+- **Grass**: one `InstancedMesh` pool of 9,000 tufts (`world/grass.ts`),
+  denser near the player and thinning to the rim of an 85 m disc; re-scatters
+  around the player as they travel. Tufts only land on grassy, gentle,
+  above-water ground. Wind sway is a vertex-shader patch
+  (`CONFIG.grass.windStrength` / `windSpeed`) phased per instance so gusts
+  ripple instead of moving in lockstep.
+- **Props**: trees are layered (4-tier pines, branched broadleaf) with
+  per-instance tint + tilt; rocks spawn in clusters of 2–3; huts sit on the
+  lowest sampled footprint corner with a stone footing and dirt apron —
+  and all 7 huts merge into a single draw call.
+- **Atmosphere/light**: exponential fog is **height-attenuated** on the
+  ground-covering materials (`world/heightfog.ts`): valleys haze over,
+  ridge tops stay clear. The sun arc is lowered (`sunElevationScale`)
+  for longer shadows, the sun colour is warmed, hemisphere ground is
+  cooler for contrast, and ACES tone mapping (`core/game.ts`) keeps
+  colours from washing out. Sky dome gradient + sun glow unchanged in form.
+
+**Draw calls (measured):** the whole scene is **41 meshes** (4 instanced:
+pines, broadleaf, rocks, grass = 10,430 instances total, ~407k triangles),
+so a frame costs roughly **55–65 draw calls** including the shadow pass.
+Read the exact live number in the debug overlay (`DRAW calls N`, backquote
+toggles). Budget: 60 fps desktop, 30 fps mid-range Android.
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water

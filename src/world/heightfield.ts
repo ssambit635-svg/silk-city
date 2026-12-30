@@ -74,17 +74,25 @@ export class Heightfield {
     // Island falloff: full land in the middle, seabed at the rim (~coastline ring).
     const island = smoothstep(1.0, 0.6, d);
     let h = -7 + island * 10;
-    // Rolling hills.
+    // Rolling hills (multi-octave) + a finer detail octave so slopes aren't glassy.
     h += island * fbm(x * 0.0016, z * 0.0016, this.seed, 4) * 30;
+    h += island * fbm(x * 0.007 + 7, z * 0.007, this.seed + 31, 2) * 3.2;
     // North-east rocky ridge (the "rocky hills" biome).
     const rg = Math.exp(-((x - 390) ** 2 + (z + 440) ** 2) / (2 * 270 ** 2));
     h += rg * (36 + fbm(x * 0.004 + 9, z * 0.004, this.seed + 5, 3) * 24);
+    // North-west secondary ridge.
+    const rg2 = Math.exp(-((x + 500) ** 2 + (z + 330) ** 2) / (2 * 240 ** 2));
+    h += rg2 * (24 + fbm(x * 0.004 + 3, z * 0.004 + 8, this.seed + 13, 3) * 16);
     // South-west smaller hills.
     const hg = Math.exp(-((x + 430) ** 2 + (z - 390) ** 2) / (2 * 310 ** 2));
     h += hg * fbm(x * 0.003 + 4, z * 0.003, this.seed + 9, 3) * 20;
-    // Flatten the village plateau at the spawn so huts sit sensibly.
+    // Village valley: a broad shallow bowl eased toward the plateau height,
+    // with a perfectly flat green right at the spawn so huts sit sensibly.
     const pd = Math.hypot(x - CONFIG.spawn.x, z - CONFIG.spawn.z);
-    const pk = smoothstep(85, 16, pd); // 1 inside 16 m → perfectly flat village green
+    const valleyK = smoothstep(175, 45, pd);
+    const valleyH = 2.2 + fbm(x * 0.01, z * 0.01, this.seed + 41, 2) * 0.7;
+    h = h + (valleyH - h) * valleyK * 0.85;
+    const pk = smoothstep(48, 14, pd); // 1 inside 14 m → perfectly flat village green
     h = h + (2.2 - h) * pk;
     return h;
   }

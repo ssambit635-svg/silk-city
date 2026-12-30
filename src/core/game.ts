@@ -5,6 +5,7 @@ import { FollowCamera } from './camera';
 import { Heightfield } from '../world/heightfield';
 import { buildTerrain } from '../world/terrain';
 import { buildProps, type CircleObstacle } from '../world/props';
+import { buildGrass, type GrassField } from '../world/grass';
 import { Sky } from '../world/sky';
 import { Player } from '../player/player';
 import { Horse } from '../horse/horse';
@@ -27,6 +28,7 @@ export class Game {
   private horse: Horse;
   private sky: Sky;
   private obstacles: CircleObstacle[];
+  private grass: GrassField;
   private debug: DebugOverlay;
 
   private clock = new THREE.Clock();
@@ -55,6 +57,7 @@ export class Game {
     buildTerrain(this.heights, this.scene);
     const props = buildProps(this.heights, this.scene);
     this.obstacles = props.obstacles;
+    this.grass = buildGrass(this.heights, this.obstacles, this.scene);
 
     this.sky = new Sky(this.scene);
     this.sky.bindFog(this.scene);
@@ -147,6 +150,7 @@ export class Game {
       this.tmpFocus.copy(this.horse.pos);
     }
 
+    this.grass.update(dt, this.tmpFocus);
     this.follow.update(this.tmpFocus, this.mounted, lookDX, lookDY, dt, this.heights);
     this.sky.updateShadowFocus(this.tmpFocus);
 
@@ -158,6 +162,7 @@ export class Game {
       const actor = this.mounted ? this.horse.pos : this.player.pos;
       this.debug.render({
         fps: this.fpsEma,
+        drawCalls: this.renderer.info.render.calls,
         speed,
         mounted: this.mounted,
         gait: this.mounted ? this.horse.gait : this.player.grounded ? (speed > 5 ? 'sprinting' : speed > 0.6 ? 'walking' : 'standing') : 'jumping',

@@ -59,10 +59,20 @@ export const CONFIG = {
     huts: 7,
   },
   spawn: { x: 0, z: 74 }, // village plateau
+  grass: {
+    count: 9000, // instanced tufts in the pool around the player
+    radius: 85, // metres; density thins toward this ring
+    resscatterDistance: 18, // re-scatter when the player moves this far (m)
+    windStrength: 0.16, // shader sway amplitude
+    windSpeed: 1.4, // shader sway speed multiplier
+  },
+  atmosphere: {
+    fogDensity: 0.00085, // exponential fog density (height-attenuated on ground/props)
+    fogHeightFalloff: 0.014, // per-metre falloff so ridge tops stay clearer than valleys
+    sunElevationScale: 0.78, // scales the sun arc down: lower sun = longer shadows
+  },
   render: {
     pixelRatioMax: 2,
-    fogNear: 140,
-    fogFar: 1500,
   },
 } as const;
 
