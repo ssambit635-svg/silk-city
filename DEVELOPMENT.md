@@ -28,6 +28,7 @@ src/
     sky.ts             sky dome shader, sun + hemisphere light, day/night, HDRI env, cloud decks
     heightfog.ts       height/valley/stream fog shader patch (world/heightfog)
     post.ts            cinematic chain: bloom + grade + OutputPass, low-end auto-fallback
+    chunks.ts          streaming outer world beyond the valley (256 m chunks, seeded)
   player/
     player.ts          placeholder samurai (capsule, straw hat, katana on back), on-foot movement
   horse/
@@ -120,8 +121,11 @@ plus `src/config.ts` values (`grass`, `atmosphere`).
 **Draw calls (measured):** the whole scene is **51 meshes** (11 instanced:
 6 tree variants, shrubs ×2, rocks, grass, flowers ≈ 10,500 instances,
 plus merged cloud decks; ~1.3M triangles worst-case incl. hidden grass samples),
-so a frame costs roughly **60–75 draw calls** for the scene itself. The
-cinematic post chain adds its internal passes on top — see Phase 1.8.
+so a frame costs roughly **60–75 draw calls** for the scene itself in the
+valley. The cinematic post chain adds its internal passes on top (Phase 1.8);
+outer chunks add ~5 draws each (terrain, 2 tree LODs, rocks, near flowers) —
+worst case ~35 loaded chunks keeps the total under ~400. Live numbers are in
+the debug overlay (`DRAW`, `POST`, `CHUNKS` lines).
 Read the exact live number in the debug overlay (`DRAW calls N`, backquote
 toggles). Budget: 60 fps desktop, 30 fps mid-range Android.
 
@@ -217,6 +221,48 @@ exactly negated, so D walked screen-left (and the horse turned left);
 - **Grass**: 11 narrower, more-arched blades per tuft and near-white
   instance tints (7,200 tufts): reads as a soft meadow carpet in golden
   light instead of dark spikes.
+
+## Streaming world expansion (Phase 1.9)
+
+The valley is the centre of a much larger world. The central 2048 m square
+keeps its legacy terrain mesh and all Phase 1.7 placement; beyond it the
+world streams in **256 m chunks** (`world/chunks.ts`, `CONFIG.chunks`):
+
+- **Chunking**: grid aligned to the central square (outer chunks butt
+  against it with matching 8 m vertices). A chunk loads when its rect is
+  within **800 m** of the player and unloads beyond **960 m** (hysteresis).
+  At most **1 chunk builds per frame** (nearest first), so loading never
+  freezes the game; height/stream fog covers the load seam.
+- **Seeds**: each chunk's scatter is generated from
+  `chunkSeed(cx, cz)` (world seed xor chunk coords, hashed) via mulberry32 —
+  the same `(cx, cz)` always produces the same spots, trees and rocks.
+- **Per chunk**: terrain mesh (biome colours from the same height/slope/
+  moisture fields), instanced trees, instanced rocks, and instanced flower
+  patches in the near band. Grass stays a single player-following instanced
+  pool (7200 tufts, nothing beyond 120 m, smooth thinning): a static
+  per-chunk scatter cannot hold walking-distance density at sane instance
+  counts, and the pool works identically in the valley and the chunks.
+- **Heightfield**: the baked grid now spans 4096 m at the same 8 m step
+  (central points are bit-identical, so the valley is unchanged); beyond
+  2048 m the analytic extension evaluates directly. South of the lake the
+  meadow/stream corridor continues ~2 km to a distant ocean falloff, and
+  the ridge masses continue east/west/north. Actor bound is now 2000 m.
+- **Tree LOD (3 bands by distance)**: detailed (<300 m) → mid (<620 m,
+  3-tier pines / 4-clump broadleaf) → simple (>620 m, 3-part silhouettes).
+  Outer chunks rebuild their tree meshes when they cross a band; central
+  trees use the same bands measured from the valley centre.
+- **Horizon**: when chunks end (~800 m), a far ocean disc and a jagged
+  silhouette-ridge ring (snapped to the chunk grid, follows the player)
+  fill the view so there is never a visible world edge. The sky dome and
+  cloud decks also follow the player.
+- **Visual fixes**: grass blades are wider with a gradual taper and deeper
+  tip flop (soft clumps, sway kept); trees grew fuller (6-tier pines with
+  skirts, 8–9-clump broadleaf canopies on real branches, varied heights);
+  sun bloom is tamed (threshold 1.0, strength 0.18, smaller sky-sun core)
+  so the horizon keeps its colour; hut thatch is one clean ridge→eave
+  gradient instead of alternating strand bands.
+- **Debug overlay** gained loaded-chunk and visible-instance counts
+  (`CHUNKS loaded N · instances M`).
 
 ## Phase 1 scope (done criteria)
 

@@ -51,14 +51,14 @@ function pushBlade(
   const rings: [number, number, number, number][] = []; // x,y,z,t
   rings.push([cx, cy, cz, 0]);
   for (let r = 1; r <= BLADE_RINGS; r++) {
-    ang += (lean / BLADE_RINGS) * 1.7; // total tip bend = lean * 1.7 rad
+    ang += (lean / BLADE_RINGS) * 2.0; // total tip bend = lean * 2.0 rad (soft flop, not a spike)
     cx += dirX * Math.sin(ang) * stepLen;
     cz += dirZ * Math.sin(ang) * stepLen;
     cy += Math.cos(ang) * stepLen;
     rings.push([cx, cy, cz, r / BLADE_RINGS]);
   }
   // Width tapers to a point at the tip.
-  const halfW = (r: number) => width * 0.5 * (1 - Math.pow(r / BLADE_RINGS, 1.6)) + (r === BLADE_RINGS ? 0.001 : 0);
+  const halfW = (r: number) => width * 0.5 * (1 - Math.pow(r / BLADE_RINGS, 2.1)) + (r === BLADE_RINGS ? 0.001 : 0);
   const pt = (ring: [number, number, number, number], side: number): [number, number, number] => {
     const w = halfW(Math.round(ring[3] * BLADE_RINGS)) * side;
     return [ring[0] + perpX * w, ring[1], ring[2] + perpZ * w];
@@ -80,21 +80,21 @@ function pushBlade(
 }
 
 /** Tuft geometry: blades fanning from a centre point (CONFIG.grass.bladesPerTuft). */
-function tuftGeometry(): THREE.BufferGeometry {
+export function tuftGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const colors: number[] = [];
   const normals: number[] = [];
   const rnd = mulberry32(4242);
-  const bases = [new THREE.Color('#66793f'), new THREE.Color('#718548'), new THREE.Color('#5d7039')];
-  const tips = [new THREE.Color('#b7cc82'), new THREE.Color('#c6da94'), new THREE.Color('#a9c173')];
+  const bases = [new THREE.Color('#6d8145'), new THREE.Color('#778c4c'), new THREE.Color('#647a40')];
+  const tips = [new THREE.Color('#bfd59a'), new THREE.Color('#cfdfa8'), new THREE.Color('#b2c98a')];
   const bladeCount = CONFIG.grass.bladesPerTuft;
   for (let i = 0; i < bladeCount; i++) {
     const yaw = (i / bladeCount) * Math.PI * 2 + rnd() * 0.7;
-    const h = 0.36 + rnd() * 0.48; // 0.36..0.84 — inside the 0.3..0.9 rule
-    const tilt = 0.16 + rnd() * 0.36; // more arch: meadow blades flop, they don't spike up
-    // Narrow blades (0.09–0.13 m) in larger numbers: tufts read as a soft
-    // grass carpet at walking distance instead of dark agave spikes.
-    pushBlade(positions, colors, normals, yaw, tilt, h, 0.09 + rnd() * 0.04, bases[i % 3], tips[i % 3], rnd);
+    const h = 0.32 + rnd() * 0.44; // 0.32..0.76 — inside the 0.3..0.9 rule, biased low & soft
+    const tilt = 0.24 + rnd() * 0.38; // strong arch: wide blades curve over like real meadow grass
+    // Wide blades (0.13–0.18 m) with a gradual taper and deep tip flop:
+    // tufts read as soft leafy clumps, not needles — user screenshot fix.
+    pushBlade(positions, colors, normals, yaw, tilt, h, 0.13 + rnd() * 0.05, bases[i % 3], tips[i % 3], rnd);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -104,7 +104,7 @@ function tuftGeometry(): THREE.BufferGeometry {
 }
 
 /** Wind + player-brush bend + height fog, shared shape for grass and flowers. */
-function patchGrassShader(mat: THREE.MeshStandardMaterial, bendScale: number) {
+export function patchGrassShader(mat: THREE.MeshStandardMaterial, bendScale: number) {
   // bendScale changes uniform values, so grass/flowers must not share a cached program.
   mat.customProgramCacheKey = () => 'windgrass' + bendScale;
   mat.onBeforeCompile = (shader) => {
@@ -152,7 +152,7 @@ function patchGrassShader(mat: THREE.MeshStandardMaterial, bendScale: number) {
   };
 }
 
-type GrassShader = { uniforms?: Record<string, { value: unknown }> };
+export type GrassShader = { uniforms?: Record<string, { value: unknown }> };
 
 export interface GrassField {
   update(dt: number, focus: THREE.Vector3): void;
@@ -263,7 +263,7 @@ export function buildGrass(
 }
 
 /** Small flower: short stem blades + a 5-petal head (white; instance colour tints it). */
-function flowerGeometry(): THREE.BufferGeometry {
+export function flowerGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const colors: number[] = [];
   const normals: number[] = [];

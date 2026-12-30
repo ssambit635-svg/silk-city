@@ -64,7 +64,11 @@ export const STREAM_POINTS: [number, number][] = [
   [0, 210],
   [-15, 330],
   [5, 470],
-  [0, 505], // ends at the lake
+  [0, 505], // the lake
+  [10, 900], // --- beyond the old island edge: the valley continues south ---
+  [-10, 1300],
+  [15, 1700],
+  [0, 2050],
 ];
 
 /** South-meadow lake centre (metres). */
@@ -89,8 +93,10 @@ export function distToStream(x: number, z: number): number {
 }
 
 export class Heightfield {
-  readonly size = CONFIG.world.size;
-  private readonly n = CONFIG.world.segments + 1; // grid resolution
+  readonly size = CONFIG.world.size; // central valley square (legacy terrain mesh extent)
+  /** Baked grid covers the expanded world: 4096 m across at the same 8 m step. */
+  readonly gridHalf = 2048;
+  private readonly n = 513; // (4096 / 8) + 1 — central points land on the same values as before
   private grid: Float32Array;
   private moistureGrid: Float32Array;
   private readonly seed = CONFIG.world.seed;
@@ -98,19 +104,51 @@ export class Heightfield {
   constructor() {
     this.grid = new Float32Array(this.n * this.n);
     this.moistureGrid = new Float32Array(this.n * this.n);
-    const half = this.size / 2;
+    const half = this.gridHalf;
     for (let j = 0; j < this.n; j++) {
       for (let i = 0; i < this.n; i++) {
-        const x = -half + (i / (this.n - 1)) * this.size;
-        const z = -half + (j / (this.n - 1)) * this.size;
-        this.grid[j * this.n + i] = this.analyticHeight(x, z);
-        const axisM = Math.abs(x - 120 * Math.sin(z * 0.0012));
-        this.moistureGrid[j * this.n + i] = Math.min(
-          1,
-          fbm(x * 0.0013 + 31, z * 0.0013, this.seed + 21, 3) + smoothstep(780, 360, axisM) * 0.3,
-        );
+        const x = -half + (i / (this.n - 1)) * half * 2;
+        const z = -half + (j / (this.n - 1)) * half * 2;
+        this.grid[j * this.n + i] = this.extendedHeight(x, z);
+        this.moistureGrid[j * this.n + i] = this.analyticMoisture(x, z);
       }
     }
+  }
+
+  private analyticMoisture(x: number, z: number): number {
+    const axisM = Math.abs(x - 120 * Math.sin(z * 0.0012));
+    return Math.min(
+      1,
+      fbm(x * 0.0013 + 31, z * 0.0013, this.seed + 21, 3) + smoothstep(780, 360, axisM) * 0.3,
+    );
+  }
+
+  /**
+   * Height anywhere in the expanded world. Inside the old island this is the
+   * original analytic valley (unchanged); south of the lake the meadow
+   * corridor continues instead of falling into the sea, so the player can
+   * walk ~2 km south. East/west/north the ridge masses simply continue.
+   */
+  private extendedHeight(x: number, z: number): number {
+    let h = this.analyticHeight(x, z);
+    const centerX = 120 * Math.sin(z * 0.0012);
+    const axisDist = Math.abs(x - centerX);
+    const valleyExt = smoothstep(560, 320, axisDist);
+    const southK = smoothstep(620, 900, z);
+    if (southK > 0 && valleyExt > 0) {
+      const sd = distToStream(x, z);
+      const meadow =
+        3.2 +
+        fbm(x * 0.0018, z * 0.0018, this.seed, 3) * 5.5 +
+        fbm(x * 0.009, z * 0.009, this.seed + 31, 2) * 1.0 -
+        Math.max(z - 900, 0) * 0.0012 -
+        1.5 * smoothstep(8.5, 2.5, sd); // stream channel continues south of the lake
+      h += (meadow - h) * southK * valleyExt * 0.94;
+    }
+    // Far south the corridor finally meets the ocean (~2.3-3 km out).
+    const oceanK = smoothstep(2300, 3000, z);
+    h += (-7 - h) * oceanK * 0.9;
+    return h;
   }
 
   private analyticHeight(x: number, z: number): number {
@@ -176,9 +214,10 @@ export class Heightfield {
   }
 
   private sample(grid: Float32Array, x: number, z: number): number {
-    const half = this.size / 2;
-    const gx = clamp(((x + half) / this.size) * (this.n - 1), 0, this.n - 1.001);
-    const gz = clamp(((z + half) / this.size) * (this.n - 1), 0, this.n - 1.001);
+    const half = this.gridHalf;
+    const span = half * 2;
+    const gx = clamp(((x + half) / span) * (this.n - 1), 0, this.n - 1.001);
+    const gz = clamp(((z + half) / span) * (this.n - 1), 0, this.n - 1.001);
     const ix = Math.floor(gx);
     const iz = Math.floor(gz);
     const fx = gx - ix;
@@ -192,11 +231,15 @@ export class Heightfield {
   }
 
   heightAt(x: number, z: number): number {
+    // Inside the baked grid: fast bilinear. Beyond it (chunk generation far
+    // ahead): evaluate the analytic extension directly.
+    if (Math.abs(x) > this.gridHalf || Math.abs(z) > this.gridHalf) return this.extendedHeight(x, z);
     return this.sample(this.grid, x, z);
   }
 
   /** 0 = arid, 1 = lush. Drives grass colour and forest density. */
   moistureAt(x: number, z: number): number {
+    if (Math.abs(x) > this.gridHalf || Math.abs(z) > this.gridHalf) return this.analyticMoisture(x, z);
     return this.sample(this.moistureGrid, x, z);
   }
 

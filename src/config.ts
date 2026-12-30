@@ -9,7 +9,7 @@ export const CONFIG = {
     segments: 256, // terrain mesh resolution (segments per side)
     seed: 1337,
     waterLevel: 0,
-    bound: 990, // soft world bound for actors (metres from centre)
+    bound: 2000, // soft world bound for actors (metres from centre) — ~2 km of walking from spawn
   },
   day: {
     // 0..1 : 0.25 = sunrise, 0.5 = noon, 0.75 = sunset, 0 / 1 = midnight.
@@ -62,12 +62,21 @@ export const CONFIG = {
     coniferMinH: 22, // pines take over above this height (mid slopes)
     huts: 7,
   },
+  chunks: {
+    size: 256, // metres per terrain chunk (chunk grid aligned to the central square)
+    loadRadius: 800, // chunk rects within this distance of the player stay loaded
+    unloadRadius: 960, // hysteresis: unload only beyond this
+    buildPerFrame: 1, // generation budget per frame (background step, no hitches)
+    terrainSegments: 32, // 8 m vertices, matching the heightfield grid
+    treeNearDistance: 300, // <300 m: detailed trees; <620 m: mid LOD; beyond: simple
+    treeMidDistance: 620,
+  },
   spawn: { x: 0, z: 74 }, // village plateau
   grass: {
     // Scale rule: blades are real-world sized — tuft height 0.3..0.9 units
     // against the 1.8-unit player. Geometry carries the curve; instances vary it.
     count: 7200, // instanced tufts in the pool around the player
-    bladesPerTuft: 11, // narrower blades, more per tuft: meadow carpet, not spikes
+    bladesPerTuft: 13, // many blades per tuft: meadow carpet, not spikes
     radius: 120, // metres; no grass beyond this
     denseRadius: 70, // full density inside this; thins out smoothly to radius
     resscatterDistance: 30, // re-scatter when the player moves this far (m)
@@ -113,9 +122,9 @@ export const CONFIG = {
     enabled: true, // cinematic grade + bloom switch (config-only toggle)
     strength: 1, // 0..1 grade strength; 0 = neutral pass-through grade
     bloom: true,
-    bloomStrength: 0.32,
-    bloomThreshold: 0.82,
-    bloomRadius: 0.55,
+    bloomStrength: 0.18, // gentle: the sun disc must not wash out the horizon
+    bloomThreshold: 1.0, // only true HDR highlights (sun core, water glints) bloom
+    bloomRadius: 0.35,
     exposure: 1.12, // ACES exposure (OutputPass reads the renderer exposure)
     autoDisableBloomOnLowEnd: true, // weak phones/tablets: grade only, no bloom
     lowEndPixelRatioMax: 1.3,

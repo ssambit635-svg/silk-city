@@ -32,7 +32,7 @@ const C = {
 };
 
 /** Tileable value-noise normal map (DataTexture) for repeating ground/water detail. */
-function makeNoiseNormalTexture(size: number, strength: number, seed: number, repeat: number): THREE.DataTexture {
+export function makeNoiseNormalTexture(size: number, strength: number, seed: number, repeat: number): THREE.DataTexture {
   let s = seed >>> 0;
   const rnd = () => {
     s = (s * 1664525 + 1013904223) >>> 0;

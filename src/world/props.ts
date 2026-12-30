@@ -52,102 +52,172 @@ const merge = (gs: THREE.BufferGeometry[]) => mergeGeometries(gs, false)!;
 
 /* ---------------- trees (4 variants) ---------------- */
 
-function pineTreeA(): THREE.BufferGeometry {
+export function pineTreeA(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   parts.push(paint(new THREE.CylinderGeometry(0.14, 0.24, 2.6, 6).translate(0, 1.3, 0), '#5d4230'));
-  const greens = ['#2f5a38', '#35663f', '#2a5233', '#3a6e45'];
-  const tiers: [number, number, number][] = [
-    [2.0, 2.7, 2.7],
-    [1.55, 2.3, 4.3],
-    [1.05, 2.0, 5.8],
-    [0.55, 1.4, 7.1],
+  const greens = ['#2f5a38', '#35663f', '#2a5233', '#3a6e45', '#335f3e'];
+  // [radius, height, centreY, jitterX, jitterZ, yaw]
+  const tiers: [number, number, number, number, number, number][] = [
+    [2.15, 2.2, 2.5, 0.05, -0.04, 0.2],
+    [1.8, 2.1, 3.7, -0.12, 0.08, 1.1],
+    [1.4, 1.9, 4.9, 0.1, 0.1, 2.2],
+    [1.0, 1.7, 6.0, -0.06, -0.05, 0.7],
+    [0.6, 1.5, 7.0, 0.04, 0.03, 1.8],
+    [0.28, 1.1, 7.9, 0, 0, 0.4],
   ];
-  tiers.forEach(([r, h, y], i) => {
-    parts.push(paint(new THREE.ConeGeometry(r, h, 8).translate(0, y, 0), greens[i % greens.length]));
+  tiers.forEach(([r, h, y, jx, jz, yaw], i) => {
+    parts.push(paint(new THREE.ConeGeometry(r, h, 8).rotateY(yaw).translate(jx, y, jz), greens[i % greens.length]));
   });
+  // Low drooping skirt branches.
+  for (const a2 of [0.5, 2.4, 4.3]) {
+    const br = new THREE.ConeGeometry(0.85, 1.6, 6).rotateX(2.5).rotateY(a2).translate(Math.cos(a2) * 1.15, 2.1, Math.sin(a2) * 1.15);
+    parts.push(paint(br, '#2c5334'));
+  }
   return merge(parts);
 }
 
 /** Slimmer, taller pine. */
-function pineTreeB(): THREE.BufferGeometry {
+export function pineTreeB(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   parts.push(paint(new THREE.CylinderGeometry(0.12, 0.2, 3.4, 6).translate(0, 1.7, 0), '#5d4230'));
-  const greens = ['#2c5334', '#325f3c', '#274a2f', '#38663f', '#2f5a38'];
-  const tiers: [number, number, number][] = [
-    [1.5, 2.4, 3.4],
-    [1.2, 2.2, 5.0],
-    [0.9, 2.0, 6.5],
-    [0.6, 1.8, 7.9],
-    [0.3, 1.3, 9.2],
+  const greens = ['#2c5334', '#325f3c', '#274a2f', '#38663f', '#2f5a38', '#2a4f31'];
+  const tiers: [number, number, number, number, number, number][] = [
+    [1.6, 2.0, 3.2, 0.04, 0.02, 0.3],
+    [1.3, 1.9, 4.5, -0.08, 0.05, 1.4],
+    [1.05, 1.8, 5.7, 0.07, -0.04, 2.0],
+    [0.78, 1.6, 6.8, -0.04, 0.06, 0.9],
+    [0.5, 1.4, 7.9, 0.02, -0.02, 1.7],
+    [0.24, 1.2, 8.9, 0, 0, 0.2],
   ];
-  tiers.forEach(([r, h, y], i) => {
-    parts.push(paint(new THREE.ConeGeometry(r, h, 8).translate(0, y, 0), greens[i % greens.length]));
+  tiers.forEach(([r, h, y, jx, jz, yaw], i) => {
+    parts.push(paint(new THREE.ConeGeometry(r, h, 8).rotateY(yaw).translate(jx, y, jz), greens[i % greens.length]));
+  });
+  for (const a2 of [1.1, 3.2, 5.1]) {
+    const br = new THREE.ConeGeometry(0.7, 1.4, 6).rotateX(2.5).rotateY(a2).translate(Math.cos(a2) * 0.95, 2.8, Math.sin(a2) * 0.95);
+    parts.push(paint(br, '#27482e'));
+  }
+  return merge(parts);
+}
+
+/** Mid-distance pine: 3 tier cones + skirt, still conifer-readable. */
+export function pineTreeMid(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(paint(new THREE.CylinderGeometry(0.13, 0.22, 3, 5).translate(0, 1.5, 0), '#5d4230'));
+  const tiers: [number, number, number, number, number][] = [
+    [1.9, 2.4, 3.1, 0.06, -0.03],
+    [1.3, 2.1, 4.8, -0.07, 0.05],
+    [0.65, 1.9, 6.4, 0.02, 0.02],
+  ];
+  tiers.forEach(([r, h, y, jx, jz], i) => {
+    parts.push(paint(new THREE.ConeGeometry(r, h, 7).translate(jx, y, jz), ['#2e5837', '#35633e', '#2a5032'][i]));
   });
   return merge(parts);
 }
 
-function broadleafA(): THREE.BufferGeometry {
+export function broadleafA(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   parts.push(paint(new THREE.CylinderGeometry(0.16, 0.28, 3.0, 6).translate(0, 1.5, 0), '#6b4a34'));
-  const br1 = new THREE.CylinderGeometry(0.05, 0.09, 1.5, 5).rotateZ(0.7).translate(0.5, 2.9, 0.1);
-  const br2 = new THREE.CylinderGeometry(0.05, 0.09, 1.3, 5).rotateZ(-0.6).rotateY(1.2).translate(-0.35, 3.1, -0.3);
-  parts.push(paint(br1, '#6b4a34'));
-  parts.push(paint(br2, '#6b4a34'));
-  const blobs: [number, number, number, number][] = [
-    [0, 4.1, 0, 1.8],
-    [0.95, 3.4, 0.3, 1.2],
-    [-0.9, 3.5, -0.25, 1.1],
-    [0.15, 5.0, -0.3, 1.15],
-    [-0.4, 3.2, 0.7, 0.95],
+  // [x, y, z, radius, scaleY]
+  const blobs: [number, number, number, number, number][] = [
+    [0, 4.3, 0, 1.85, 0.82],
+    [1.05, 3.7, 0.35, 1.25, 0.78],
+    [-1.0, 3.8, -0.3, 1.15, 0.8],
+    [0.2, 5.2, -0.35, 1.2, 0.85],
+    [-0.45, 3.4, 0.75, 1.0, 0.75],
+    [0.7, 4.9, 0.55, 0.95, 0.8],
+    [-0.8, 4.7, 0.45, 0.9, 0.78],
+    [0.1, 3.6, -0.95, 0.95, 0.74],
+    [-0.25, 5.4, 0.3, 0.75, 0.85],
   ];
-  const greens = ['#5d8340', '#6c9248', '#52753a', '#7ba053', '#658a44'];
-  blobs.forEach(([x, y, z, r], i) => {
-    parts.push(paint(new THREE.IcosahedronGeometry(r, 1).translate(x, y, z), greens[i % greens.length]));
-  });
-  return merge(parts);
-}
-
-/** Wide, flat-topped broadleaf (umbrella canopy). */
-function broadleafB(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  parts.push(paint(new THREE.CylinderGeometry(0.15, 0.26, 2.6, 6).translate(0, 1.3, 0), '#6b4a34'));
-  for (const a of [0.4, 2.2, 4.0]) {
-    const br = new THREE.CylinderGeometry(0.04, 0.08, 1.7, 5)
-      .rotateZ(0.85)
-      .rotateY(a)
-      .translate(Math.cos(a) * 0.55, 2.9, Math.sin(a) * 0.55);
-    parts.push(paint(br, '#6b4a34'));
-  }
-  const blobs: [number, number, number, number][] = [
-    [0, 4.3, 0, 2.1],
-    [1.5, 3.9, 0.4, 1.35],
-    [-1.45, 4.0, -0.3, 1.25],
-    [0.3, 4.0, 1.5, 1.2],
-    [-0.3, 4.05, -1.45, 1.15],
-  ];
-  const greens = ['#648c44', '#597c3c', '#719a4e', '#52753a', '#639047'];
-  blobs.forEach(([x, y, z, r], i) => {
-    const g = new THREE.IcosahedronGeometry(r, 1).scale(1, 0.72, 1).translate(x, y, z);
+  const greens = ['#5d8340', '#6c9248', '#52753a', '#7ba053', '#658a44', '#597c3c'];
+  // A branch reaching into each outer clump (no more ball-on-a-stick).
+  blobs.forEach(([x, y, z, r, sy], i) => {
+    const len = Math.hypot(x, y - 2.9, z);
+    if (len > 1.2) {
+      const br = new THREE.CylinderGeometry(0.045, 0.09, len, 5);
+      const mid = new THREE.Vector3(x / 2, (2.9 + y) / 2, z / 2);
+      const dir = new THREE.Vector3(x, y - 2.9, z).normalize();
+      br.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
+      br.translate(mid.x, mid.y, mid.z);
+      parts.push(paint(br, '#6b4a34'));
+    }
+    const g = new THREE.IcosahedronGeometry(r, 1).scale(1.12, sy, 1.05).translate(x, y, z);
     parts.push(paint(g, greens[i % greens.length]));
   });
   return merge(parts);
 }
 
-/** Distance-graded LOD: far trees use these 2-piece geometries. */
-function pineSimple(): THREE.BufferGeometry {
+/** Wide, flat-topped broadleaf (umbrella canopy). */
+export function broadleafB(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(paint(new THREE.CylinderGeometry(0.15, 0.26, 2.6, 6).translate(0, 1.3, 0), '#6b4a34'));
+  const blobs: [number, number, number, number, number][] = [
+    [0, 4.5, 0, 2.15, 0.68],
+    [1.55, 4.1, 0.45, 1.4, 0.72],
+    [-1.5, 4.2, -0.35, 1.3, 0.7],
+    [0.35, 4.2, 1.55, 1.25, 0.7],
+    [-0.35, 4.25, -1.5, 1.2, 0.7],
+    [1.25, 4.9, -0.7, 1.0, 0.78],
+    [-1.1, 5.0, 0.8, 0.95, 0.8],
+    [0.55, 5.35, 0.1, 0.9, 0.82],
+  ];
+  const greens = ['#648c44', '#597c3c', '#719a4e', '#52753a', '#639047', '#5d8340'];
+  blobs.forEach(([x, y, z, r, sy], i) => {
+    const len = Math.hypot(x, y - 2.55, z);
+    if (len > 1.1) {
+      const br = new THREE.CylinderGeometry(0.04, 0.08, len, 5);
+      const dir = new THREE.Vector3(x, y - 2.55, z).normalize();
+      br.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
+      br.translate(x / 2, (2.55 + y) / 2, z / 2);
+      parts.push(paint(br, '#6b4a34'));
+    }
+    const g = new THREE.IcosahedronGeometry(r, 1).scale(1.08, sy, 1.08).translate(x, y, z);
+    parts.push(paint(g, greens[i % greens.length]));
+  });
+  return merge(parts);
+}
+
+/** Mid-distance broadleaf: trunk, 2 branches, 4 clumps. */
+export function broadleafMid(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(paint(new THREE.CylinderGeometry(0.15, 0.25, 2.9, 5).translate(0, 1.45, 0), '#6b4a34'));
+  for (const a2 of [0.6, 2.8]) {
+    const br = new THREE.CylinderGeometry(0.05, 0.09, 1.5, 5).rotateZ(0.65).rotateY(a2).translate(Math.cos(a2) * 0.45, 3.0, Math.sin(a2) * 0.45);
+    parts.push(paint(br, '#6b4a34'));
+  }
+  const blobs: [number, number, number, number, number][] = [
+    [0, 4.3, 0, 1.8, 0.8],
+    [0.95, 3.8, 0.3, 1.2, 0.78],
+    [-0.9, 3.9, -0.25, 1.1, 0.8],
+    [0.15, 5.1, -0.3, 1.1, 0.85],
+  ];
+  const greens = ['#5d8340', '#6c9248', '#52753a', '#658a44'];
+  blobs.forEach(([x, y, z, r, sy], i) => {
+    parts.push(paint(new THREE.IcosahedronGeometry(r, 1).scale(1.1, sy, 1.05).translate(x, y, z), greens[i % greens.length]));
+  });
+  return merge(parts);
+}
+
+/** Far LOD: 3 stacked cones (reads as a pine at 600 m+). */
+export function pineSimple(): THREE.BufferGeometry {
   return merge([
     paint(new THREE.CylinderGeometry(0.14, 0.22, 3, 5).translate(0, 1.5, 0), '#5d4230'),
-    paint(new THREE.ConeGeometry(1.7, 4.6, 7).translate(0, 4.6, 0), '#2f5a38'),
+    paint(new THREE.ConeGeometry(1.85, 2.6, 7).translate(0, 3.4, 0), '#2f5a38'),
+    paint(new THREE.ConeGeometry(1.3, 2.2, 7).translate(0.06, 5.0, -0.04), '#35663f'),
+    paint(new THREE.ConeGeometry(0.65, 1.8, 6).translate(-0.03, 6.5, 0.03), '#2a5233'),
   ]);
 }
-function leafSimple(): THREE.BufferGeometry {
+/** Far LOD: trunk + 3 clumps. */
+export function leafSimple(): THREE.BufferGeometry {
   return merge([
     paint(new THREE.CylinderGeometry(0.15, 0.24, 2.8, 5).translate(0, 1.4, 0), '#6b4a34'),
-    paint(new THREE.IcosahedronGeometry(1.8, 0).translate(0, 3.9, 0), '#5d8340'),
+    paint(new THREE.IcosahedronGeometry(1.7, 0).scale(1.1, 0.8, 1).translate(0, 4.1, 0), '#5d8340'),
+    paint(new THREE.IcosahedronGeometry(1.1, 0).scale(1.05, 0.75, 1).translate(0.9, 3.5, 0.25), '#6c9248'),
+    paint(new THREE.IcosahedronGeometry(1.0, 0).scale(1.05, 0.75, 1).translate(-0.85, 3.6, -0.2), '#52753a'),
   ]);
 }
 
-function bushGeometry(berry: boolean): THREE.BufferGeometry {
+export function bushGeometry(berry: boolean): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const greens = ['#3f6128', '#4a6e30', '#38541f'];
   const blobs: [number, number, number, number][] = [
@@ -174,7 +244,7 @@ function bushGeometry(berry: boolean): THREE.BufferGeometry {
   return merge(parts);
 }
 
-function rockGeometry(): THREE.BufferGeometry {
+export function rockGeometry(): THREE.BufferGeometry {
   const g = new THREE.IcosahedronGeometry(1, 0);
   const pos = g.attributes.position;
   const rnd = mulberry32(77);
@@ -206,12 +276,12 @@ function thatchRoofGeometry(): THREE.BufferGeometry {
   for (const z of profZ) profile.push([z, yAt(z)]);
   profile.push([halfSpan - 0.25, eaveY - 0.26]);
 
-  const xs = [-halfLen, -halfLen / 2, 0, halfLen / 2, halfLen];
+  const xs = [-halfLen, -halfLen * 0.75, -halfLen / 2, -halfLen * 0.25, 0, halfLen * 0.25, halfLen / 2, halfLen * 0.75, halfLen];
   const rnd = mulberry32(99);
   const positions: number[] = [];
   const colors: number[] = [];
-  const bandA = new THREE.Color('#8a6f47');
-  const bandB = new THREE.Color('#77603d');
+  const bandA = new THREE.Color('#8a6f47'); // eave tone
+  const bandB = new THREE.Color('#7d6540'); // mid-slope tone (subtle, no strand striping)
   const ridgeCol = new THREE.Color('#6b543a');
   const underCol = new THREE.Color('#54402c');
   const tmp = new THREE.Color();
@@ -222,10 +292,11 @@ function thatchRoofGeometry(): THREE.BufferGeometry {
     if (isLip) return tmp.copy(underCol).clone();
     const z = Math.abs(profile[zi][0]);
     if (z < 0.45) return tmp.copy(ridgeCol).clone();
-    // Layered bands: alternate by profile segment, jitter per vertex.
-    const seg = Math.min(profZ.length - 2, Math.floor((z / halfSpan) * (profZ.length - 1)));
-    tmp.copy(seg % 2 ? bandA : bandB);
-    const j = 0.94 + rnd() * 0.1;
+    // Clean thatch: a smooth ridge→eave gradient with a whisper of jitter —
+    // the old alternating per-segment bands read as messy strands/stripes.
+    const tone = 1 - z / halfSpan; // 0 at ridge, 1 at eave
+    tmp.copy(ridgeCol).lerp(bandA, tone * 0.55).lerp(bandB, tone * tone * 0.45);
+    const j = 0.97 + rnd() * 0.05;
     tmp.multiplyScalar(j);
     void xi;
     return tmp.clone();
@@ -396,11 +467,13 @@ export function buildProps(
     yaw: number;
     s: number;
   }
-  const treeSpots: Record<'pineA' | 'pineB' | 'leafA' | 'leafB' | 'pineS' | 'leafS', Spot[]> = {
+  const treeSpots: Record<'pineA' | 'pineB' | 'leafA' | 'leafB' | 'pineM' | 'leafM' | 'pineS' | 'leafS', Spot[]> = {
     pineA: [],
     pineB: [],
     leafA: [],
     leafB: [],
+    pineM: [],
+    leafM: [],
     pineS: [],
     leafS: [],
   };
@@ -419,19 +492,26 @@ export function buildProps(
     const y = heights.heightAt(x, z);
     const moist = heights.moistureAt(x, z);
     const s = 0.78 + rnd() * 0.65;
-    const far = Math.hypot(x, z) > 520; // distance-graded LOD
+    // Three LOD bands by distance from the valley centre (outer chunks use
+    // player-distance bands — see chunks.ts).
+    const distC = Math.hypot(x, z);
+    const band = distC < CONFIG.chunks.treeNearDistance ? 0 : distC < CONFIG.chunks.treeMidDistance ? 1 : 2;
     const pine = y >= CONFIG.props.coniferMinH || (y > 12 && moist > 0.66);
     const key = pine
-      ? far
+      ? band === 2
         ? 'pineS'
-        : rnd() < 0.45
-          ? 'pineB'
-          : 'pineA'
-      : far
+        : band === 1
+          ? 'pineM'
+          : rnd() < 0.45
+            ? 'pineB'
+            : 'pineA'
+      : band === 2
         ? 'leafS'
-        : rnd() < 0.45
-          ? 'leafB'
-          : 'leafA';
+        : band === 1
+          ? 'leafM'
+          : rnd() < 0.45
+            ? 'leafB'
+            : 'leafA';
     treeSpots[key].push({ x, z, y, yaw: rnd() * Math.PI * 2, s });
   };
 
@@ -562,6 +642,8 @@ export function buildProps(
   scatter(pineTreeB(), treeSpots.pineB, 0.15, true, true);
   scatter(broadleafA(), treeSpots.leafA, 0.15, true, true);
   scatter(broadleafB(), treeSpots.leafB, 0.15, true, true);
+  scatter(pineTreeMid(), treeSpots.pineM, 0.15, false, true);
+  scatter(broadleafMid(), treeSpots.leafM, 0.15, false, true);
   scatter(pineSimple(), treeSpots.pineS, 0.15, false, true);
   scatter(leafSimple(), treeSpots.leafS, 0.15, false, true);
   scatter(bushGeometry(false), shrubSpots, 0.05, false, true);

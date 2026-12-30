@@ -26,7 +26,7 @@ void main() {
   float t = pow(max(h, 0.0), 0.55);
   vec3 col = mix(horizonColor, topColor, t);
   float s = max(dot(normalize(vDir), normalize(sunDir)), 0.0);
-  col += sunColor * (pow(s, 220.0) * 1.4 + pow(s, 6.0) * 0.28);
+  col += sunColor * (pow(s, 220.0) * 0.85 + pow(s, 6.0) * 0.12);
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -65,6 +65,8 @@ export class Sky {
     sunDir: { value: THREE.Vector3 };
   };
   private cloudTex: THREE.Texture | null = null;
+  private dome: THREE.Mesh | null = null;
+  private cloudMesh: THREE.Mesh | null = null;
 
   constructor(scene: THREE.Scene, renderer?: THREE.WebGLRenderer) {
     this.uniforms = {
@@ -83,6 +85,7 @@ export class Sky {
     });
     const dome = new THREE.Mesh(new THREE.SphereGeometry(2600, 24, 14), skyMat);
     dome.frustumCulled = false;
+    this.dome = dome;
     scene.add(dome);
 
     this.sun = new THREE.DirectionalLight('#fff1d6', 3);
@@ -145,7 +148,7 @@ export class Sky {
         const flatLen = Math.hypot(dir.x, dir.z);
         const az = flatLen > 0.001 ? Math.max((dir.x * sunFlat.x + dir.z * sunFlat.y) / flatLen, 0) : 0;
         const warmBand = Math.pow(az, 3) * Math.exp(-Math.abs(dir.y) * 6) * 0.45;
-        const disc = Math.pow(sd, 700) * 14 + Math.pow(sd, 24) * 1.1 + Math.pow(sd, 4) * 0.22;
+        const disc = Math.pow(sd, 700) * 7 + Math.pow(sd, 24) * 0.7 + Math.pow(sd, 4) * 0.18;
         const boost = disc + warmBand;
         col.r += sun.r * boost;
         col.g += sun.g * boost;
@@ -232,6 +235,7 @@ export class Sky {
       color: new THREE.Color('#ffe9d2'),
     });
     const mesh = new THREE.Mesh(geo, mat);
+    this.cloudMesh = mesh;
     mesh.renderOrder = 2;
     mesh.frustumCulled = false;
     scene.add(mesh);
@@ -284,6 +288,9 @@ export class Sky {
 
   /** Places the shadow frustum around a focus point (player/horse). */
   updateShadowFocus(focus: THREE.Vector3) {
+    // Keep the sky dome and cloud decks centred on the roaming player.
+    this.dome?.position.copy(focus);
+    this.cloudMesh?.position.set(focus.x, 0, focus.z);
     this.sun.position.copy(focus).addScaledVector(this.sunDir, 240);
     this.sun.target.position.copy(focus);
     this.sun.target.updateMatrixWorld();

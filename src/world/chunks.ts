@@ -1,0 +1,524 @@
+import * as THREE from 'three';
+import { CONFIG, clamp, smoothstep } from '../config';
+import { detailNoise, distToStream, type Heightfield } from './heightfield';
+import { injectHeightFog } from './heightfog';
+import { makeNoiseNormalTexture } from './terrain';
+import {
+  broadleafA,
+  broadleafMid,
+  leafSimple,
+  mulberry32,
+  pineSimple,
+  pineTreeA,
+  pineTreeMid,
+  rockGeometry,
+} from './props';
+import { flowerGeometry, patchGrassShader, type GrassShader } from './grass';
+
+/*
+ * Chunked outer world — everything beyond the central 2048 m valley square.
+ *
+ * - 256 m terrain chunks on a grid aligned to the central square (the legacy
+ *   valley mesh covers chunk columns/rows -4..3 on both axes, so outer chunks
+ *   butt seamlessly against it).
+ * - Chunks load when their rect comes within CONFIG.chunks.loadRadius of the
+ *   player and unload beyond unloadRadius (hysteresis). At most
+ *   buildPerFrame chunks generate per frame (background step); spot placement
+ *   is seeded per chunk (chunkSeed) so a given spot always looks identical.
+ * - Per chunk: terrain mesh, instanced trees (3 player-distance LOD bands:
+ *   detailed <300 m, mid <620 m, simple beyond — rebuilt when a chunk crosses
+ *   a band), instanced rocks, and instanced flower patches in the near band.
+ *   Grass remains the player-following instanced pool in world/grass.ts: a
+ *   static per-chunk scatter cannot hold walking-distance density without
+ *   hundreds of thousands of instances, and the pool guarantees the
+ *   "nothing beyond 120 m, smooth thinning" rule everywhere.
+ * - Beyond the loaded ring: a far ocean disc and a jagged silhouette ridge
+ *   ring that follows the player (snapped to the chunk grid), so the horizon
+ *   never shows the world edge. Height/stream fog softens the seams.
+ */
+
+type Band = 0 | 1 | 2;
+
+interface TreeSpot {
+  x: number;
+  z: number;
+  y: number;
+  yaw: number;
+  s: number;
+  pine: boolean;
+}
+interface Spot {
+  x: number;
+  z: number;
+  y: number;
+  yaw: number;
+  s: number;
+}
+interface Chunk {
+  cx: number;
+  cz: number;
+  group: THREE.Group;
+  terrainGeo: THREE.BufferGeometry;
+  treeMeshes: THREE.InstancedMesh[];
+  rockMesh: THREE.InstancedMesh | null;
+  flowerMesh: THREE.InstancedMesh | null;
+  trees: TreeSpot[];
+  rocks: Spot[];
+  flowers: Spot[];
+  band: Band;
+  instances: number;
+}
+
+const PAL = {
+  seabed: new THREE.Color('#8d8262'),
+  sand: new THREE.Color('#d3bf92'),
+  grassDry: new THREE.Color('#9aa85c'),
+  grassLush: new THREE.Color('#5f8340'),
+  forestFloor: new THREE.Color('#4d6b38'),
+  earth: new THREE.Color('#8a7355'),
+  rock: new THREE.Color('#8b8478'),
+  scree: new THREE.Color('#a79b85'),
+  dryEarth: new THREE.Color('#97835f'),
+  moss: new THREE.Color('#43633a'),
+  rockLight: new THREE.Color('#a39a8c'),
+  wetRock: new THREE.Color('#55504a'),
+};
+const FLOWER_PALETTE = ['#6b9aff', '#ff9a3d', '#ffffff', '#ff5a4a', '#ff9ecf', '#ffd75e'].map(
+  (c) => new THREE.Color(c),
+);
+
+/** Deterministic per-chunk seed (same spot => same world, every session). */
+function chunkSeed(cx: number, cz: number): number {
+  let h = CONFIG.world.seed >>> 0;
+  h ^= Math.imul(cx + 1000, 374761393);
+  h ^= Math.imul(cz + 1000, 668265263);
+  h ^= h >>> 13;
+  h = Math.imul(h, 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+export class ChunkManager {
+  readonly stats = { loaded: 0, instances: 0 };
+  private root = new THREE.Group();
+  private chunks = new Map<string, Chunk>();
+  private terrainMat: THREE.Material;
+  private propMat: THREE.Material;
+  private flowerMat: THREE.MeshStandardMaterial;
+  private treeGeos: { pine: THREE.BufferGeometry; leaf: THREE.BufferGeometry }[];
+  private rockGeo: THREE.BufferGeometry;
+  private flowerGeo: THREE.BufferGeometry;
+  private silhouette: THREE.Mesh;
+  private windTime = 0;
+
+  constructor(private heights: Heightfield, scene: THREE.Scene) {
+    scene.add(this.root);
+
+    const chunkNormal = makeNoiseNormalTexture(128, 2.0, 777001, 64);
+    this.terrainMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      normalMap: chunkNormal,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughness: 0.96,
+      metalness: 0,
+      envMapIntensity: 0.4,
+    });
+    injectHeightFog(this.terrainMat);
+
+    this.propMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.9,
+      metalness: 0,
+      flatShading: true,
+      side: THREE.DoubleSide,
+      envMapIntensity: 0.5,
+    });
+    injectHeightFog(this.propMat);
+
+    this.flowerMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      side: THREE.DoubleSide,
+      roughness: 0.9,
+      metalness: 0,
+      envMapIntensity: 0.3,
+    });
+    patchGrassShader(this.flowerMat, 0.55);
+
+    this.treeGeos = [
+      { pine: pineTreeA(), leaf: broadleafA() },
+      { pine: pineTreeMid(), leaf: broadleafMid() },
+      { pine: pineSimple(), leaf: leafSimple() },
+    ];
+    this.rockGeo = rockGeometry();
+    this.flowerGeo = flowerGeometry();
+
+    // Far ocean disc under the central one: water continues to the horizon
+    // everywhere the legacy disc (radius ~1.47 km around the origin) ends.
+    const oceanMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#2a6078'),
+      transparent: true,
+      opacity: 0.82,
+      roughness: 0.16,
+      metalness: 0,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.3,
+      envMapIntensity: CONFIG.materials.waterEnvIntensity,
+    });
+    injectHeightFog(oceanMat);
+    const ocean = new THREE.Mesh(new THREE.CircleGeometry(4200, 48).rotateX(-Math.PI / 2), oceanMat);
+    ocean.position.y = CONFIG.world.waterLevel - 0.06;
+    scene.add(ocean);
+
+    this.silhouette = this.buildSilhouette();
+    scene.add(this.silhouette);
+  }
+
+  /** Jagged far-ridge ring (one draw) that snaps along with the player. */
+  private buildSilhouette(): THREE.Mesh {
+    const SEG = 160;
+    const R = 1750;
+    const rnd = mulberry32(555);
+    const peaks: number[] = [];
+    for (let i = 0; i < SEG; i++) peaks.push(70 + rnd() * 240);
+    // Smooth once so ridges read as ranges, not sawteeth.
+    const smooth = peaks.map((p, i) => (peaks[(i - 1 + SEG) % SEG] + p * 2 + peaks[(i + 1) % SEG]) / 4);
+    const positions: number[] = [];
+    const indices: number[] = [];
+    for (let i = 0; i <= SEG; i++) {
+      const a = (i / SEG) * Math.PI * 2;
+      const x = Math.cos(a) * R;
+      const z = Math.sin(a) * R;
+      positions.push(x, -40, z, x, smooth[i % SEG], z);
+      if (i < SEG) {
+        const b = i * 2;
+        indices.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#8fa8bc'),
+      transparent: true,
+      opacity: 0.42,
+      fog: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 1;
+    return mesh;
+  }
+
+  update(dt: number, focus: THREE.Vector3) {
+    // Shared chunk-flower wind (same shader patch as the meadow flowers).
+    this.windTime += dt * CONFIG.grass.windSpeed;
+    const shader = this.flowerMat.userData.shader as GrassShader | undefined;
+    if (shader?.uniforms) {
+      (shader.uniforms.uWindTime as { value: number }).value = this.windTime;
+      (shader.uniforms.uPlayerXZ as { value: THREE.Vector2 }).value.set(focus.x, focus.z);
+    }
+
+    const size = CONFIG.chunks.size;
+    const loadR = CONFIG.chunks.loadRadius;
+    const unloadR = CONFIG.chunks.unloadRadius;
+    const halfChunks = CONFIG.world.size / 2 / size; // 4: central square = chunks -4..3
+
+    // Desired outer chunks near the player (rect distance <= loadRadius).
+    const desired = new Map<string, { cx: number; cz: number; dist: number }>();
+    const cx0 = Math.floor((focus.x - loadR) / size) - 1;
+    const cx1 = Math.floor((focus.x + loadR) / size) + 1;
+    const cz0 = Math.floor((focus.z - loadR) / size) - 1;
+    const cz1 = Math.floor((focus.z + loadR) / size) + 1;
+    for (let cz = cz0; cz <= cz1; cz++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        if (cx >= -halfChunks && cx < halfChunks && cz >= -halfChunks && cz < halfChunks) continue;
+        const rd = this.rectDist(cx, cz, focus.x, focus.z);
+        if (rd > loadR) continue;
+        const centerDist = Math.hypot(cx * size + size / 2 - focus.x, cz * size + size / 2 - focus.z);
+        desired.set(`${cx},${cz}`, { cx, cz, dist: centerDist });
+      }
+    }
+
+    // Build at most buildPerFrame chunks, nearest first (background step).
+    const queue = [...desired.values()]
+      .filter((d) => !this.chunks.has(`${d.cx},${d.cz}`))
+      .sort((a, b) => a.dist - b.dist);
+    let budget = CONFIG.chunks.buildPerFrame;
+    for (const q of queue) {
+      if (budget <= 0) break;
+      this.buildChunk(q.cx, q.cz, this.bandFor(q.dist));
+      budget--;
+    }
+
+    // Unload the farthest stale chunks (bounded per frame to avoid hitches).
+    let removed = 0;
+    for (const [key, chunk] of [...this.chunks.entries()]) {
+      if (removed >= 6) break;
+      if (this.rectDist(chunk.cx, chunk.cz, focus.x, focus.z) > unloadR) {
+        this.disposeChunk(key, chunk);
+        removed++;
+      }
+    }
+
+    // LOD band changes rebuild that chunk's tree/flower meshes.
+    for (const chunk of this.chunks.values()) {
+      const centerDist = Math.hypot(
+        chunk.cx * size + size / 2 - focus.x,
+        chunk.cz * size + size / 2 - focus.z,
+      );
+      const band = this.bandFor(centerDist);
+      if (band !== chunk.band) this.applyBand(chunk, band);
+    }
+
+    // Far ridge ring follows, snapped to the chunk grid so it never swims.
+    this.silhouette.position.set(
+      Math.round(focus.x / size) * size,
+      0,
+      Math.round(focus.z / size) * size,
+    );
+
+    let instances = 0;
+    for (const c of this.chunks.values()) instances += c.instances;
+    this.stats.loaded = this.chunks.size;
+    this.stats.instances = instances;
+  }
+
+  private bandFor(centerDist: number): Band {
+    if (centerDist < CONFIG.chunks.treeNearDistance) return 0;
+    if (centerDist < CONFIG.chunks.treeMidDistance) return 1;
+    return 2;
+  }
+
+  private rectDist(cx: number, cz: number, x: number, z: number): number {
+    const size = CONFIG.chunks.size;
+    const minX = cx * size;
+    const minZ = cz * size;
+    const dx = Math.max(minX - x, 0, x - (minX + size));
+    const dz = Math.max(minZ - z, 0, z - (minZ + size));
+    return Math.hypot(dx, dz);
+  }
+
+  private biomeColor(x: number, z: number, h: number, slope: number, moist: number, out: THREE.Color) {
+    const water = CONFIG.world.waterLevel;
+    if (h < water) {
+      out.copy(PAL.sand).lerp(PAL.seabed, smoothstep(-0.4, -3.5, h));
+      return;
+    }
+    out.copy(PAL.grassDry).lerp(PAL.grassLush, clamp(moist * 1.5 - 0.15, 0, 1));
+    out.lerp(PAL.forestFloor, clamp((moist - 0.62) * 2.4, 0, 1) * 0.7);
+    const det = detailNoise(x, z);
+    out.lerp(PAL.dryEarth, smoothstep(0.6, 0.82, det) * smoothstep(0.58, 0.3, moist) * 0.55);
+    out.lerp(PAL.moss, smoothstep(water + 3.4, water + 0.7, h) * smoothstep(0.42, 0.72, moist) * 0.5);
+    out.multiplyScalar(0.9 + det * 0.18);
+    out.lerp(PAL.earth, smoothstep(0.08, 0.3, slope) * 0.65);
+    out.lerp(PAL.scree, smoothstep(0.16, 0.3, slope) * (1 - smoothstep(0.42, 0.58, slope)) * smoothstep(35, 70, h) * 0.7);
+    const rockF = Math.max(smoothstep(0.27, 0.5, slope), smoothstep(50, 92, h) * 0.85);
+    out.lerp(PAL.rock, rockF);
+    out.lerp(PAL.rockLight, smoothstep(0.42, 0.14, slope) * smoothstep(85, 160, h) * 0.65);
+    const sd = distToStream(x, z);
+    const wetBand = Math.exp(-(sd * sd) / 72);
+    out.lerp(PAL.wetRock, wetBand * clamp(rockF * 0.9 + smoothstep(0.16, 0.3, slope) * 0.6, 0, 1) * 0.6);
+  }
+
+  private buildChunk(cx: number, cz: number, band: Band) {
+    const size = CONFIG.chunks.size;
+    const seg = CONFIG.chunks.terrainSegments;
+    const originX = cx * size;
+    const originZ = cz * size;
+    const centerX = originX + size / 2;
+    const centerZ = originZ + size / 2;
+    const group = new THREE.Group();
+
+    // Terrain (world-space vertices so frustum culling stays correct).
+    const geo = new THREE.PlaneGeometry(size, size, seg, seg);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const wx = centerX + pos.getX(i);
+      const wz = centerZ + pos.getZ(i);
+      pos.setXYZ(i, wx, this.heights.heightAt(wx, wz), wz);
+    }
+    geo.computeVertexNormals();
+    const nor = geo.attributes.normal;
+    const colors = new Float32Array(pos.count * 3);
+    const col = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const wx = pos.getX(i);
+      const wz = pos.getZ(i);
+      this.biomeColor(wx, wz, pos.getY(i), clamp(1 - nor.getY(i), 0, 1), this.heights.moistureAt(wx, wz), col);
+      col.toArray(colors, i * 3);
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const terrain = new THREE.Mesh(geo, this.terrainMat);
+    terrain.receiveShadow = true;
+    group.add(terrain);
+
+    // Seeded scatter (same chunk => same spots, every visit).
+    const rnd = mulberry32(chunkSeed(cx, cz));
+    const trees: TreeSpot[] = [];
+    let attempts = 0;
+    while (trees.length < 110 && attempts++ < 420) {
+      const x = originX + rnd() * size;
+      const z = originZ + rnd() * size;
+      const h = this.heights.heightAt(x, z);
+      if (h < 1.1 || h >= CONFIG.props.treeLineH) continue; // nothing above the rock line
+      if (this.heights.slopeAt(x, z) > 0.5) continue;
+      const moist = this.heights.moistureAt(x, z);
+      let accept = clamp((moist - 0.28) * 1.7, 0.03, 1);
+      if (h > 12) accept = Math.max(accept, 0.55); // slope forest is dense
+      if (rnd() > accept) continue;
+      const pine = h >= CONFIG.props.coniferMinH || (h > 12 && moist > 0.66);
+      trees.push({ x, z, y: h - 0.06, yaw: rnd() * Math.PI * 2, s: 0.8 + rnd() * 0.6, pine });
+    }
+
+    const rocks: Spot[] = [];
+    attempts = 0;
+    while (rocks.length < 22 && attempts++ < 160) {
+      const x = originX + rnd() * size;
+      const z = originZ + rnd() * size;
+      const h = this.heights.heightAt(x, z);
+      if (h < 0.4) continue;
+      if (distToStream(x, z) < 4) continue;
+      const slope = this.heights.slopeAt(x, z);
+      rocks.push({
+        x,
+        z,
+        y: h - 0.15,
+        yaw: rnd() * Math.PI * 2,
+        s: (0.5 + rnd() * 1.8) * (slope > 0.35 ? 1.6 : 1),
+      });
+    }
+
+    const flowers: Spot[] = [];
+    attempts = 0;
+    while (flowers.length < 160 && attempts++ < 320) {
+      const x = originX + rnd() * size;
+      const z = originZ + rnd() * size;
+      const h = this.heights.heightAt(x, z);
+      if (h < 1.2 || h > 30) continue;
+      if (this.heights.slopeAt(x, z) > 0.3) continue;
+      if (this.heights.moistureAt(x, z) < 0.42) continue;
+      if (detailNoise(x, z) < 0.52 && distToStream(x, z) > 26) continue;
+      flowers.push({ x, z, y: h - 0.02, yaw: rnd() * Math.PI * 2, s: 0.85 + rnd() * 0.5 });
+    }
+
+    const chunk: Chunk = {
+      cx,
+      cz,
+      group,
+      terrainGeo: geo,
+      treeMeshes: [],
+      rockMesh: null,
+      flowerMesh: null,
+      trees,
+      rocks,
+      flowers,
+      band,
+      instances: 0,
+    };
+    this.applyBand(chunk, band);
+    this.createRocks(chunk);
+    this.chunks.set(`${cx},${cz}`, chunk);
+    this.root.add(group);
+  }
+
+  private makeInstanced(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    spots: { x: number; z: number; y: number; yaw: number; s: number }[],
+    tintSeed: number,
+  ): THREE.InstancedMesh | null {
+    if (!spots.length) return null;
+    const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const v = new THREE.Vector3();
+    const sc = new THREE.Vector3();
+    const col = new THREE.Color();
+    spots.forEach((sp, i) => {
+      e.set(0, sp.yaw, 0);
+      q.setFromEuler(e);
+      v.set(sp.x, sp.y, sp.z);
+      sc.set(sp.s, sp.s, sp.s);
+      m4.compose(v, q, sc);
+      mesh.setMatrixAt(i, m4);
+      const tv = 0.86 + (((i * 37 + tintSeed) % 10) / 10) * 0.28;
+      col.setRGB(tv, tv * (0.96 + ((i * 13) % 7) * 0.012), tv * 0.97);
+      mesh.setColorAt(i, col);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  private createRocks(chunk: Chunk) {
+    const mesh = this.makeInstanced(this.rockGeo, this.propMat, chunk.rocks, chunk.cx * 7 + chunk.cz);
+    if (mesh) {
+      chunk.rockMesh = mesh;
+      chunk.group.add(mesh);
+    }
+    chunk.instances = chunk.treeMeshes.reduce((a, m) => a + m.count, 0) + (mesh ? mesh.count : 0) + (chunk.flowerMesh ? chunk.flowerMesh.count : 0);
+  }
+
+  /** (Re)builds tree + flower meshes for an LOD band. */
+  private applyBand(chunk: Chunk, band: Band) {
+    for (const m of chunk.treeMeshes) {
+      chunk.group.remove(m);
+      m.dispose();
+    }
+    chunk.treeMeshes = [];
+    if (chunk.flowerMesh) {
+      chunk.group.remove(chunk.flowerMesh);
+      chunk.flowerMesh.dispose();
+      chunk.flowerMesh = null;
+    }
+    chunk.band = band;
+    const geos = this.treeGeos[band];
+    const pineMesh = this.makeInstanced(geos.pine, this.propMat, chunk.trees.filter((t) => t.pine), chunk.cx * 3 + chunk.cz);
+    const leafMesh = this.makeInstanced(geos.leaf, this.propMat, chunk.trees.filter((t) => !t.pine), chunk.cx * 5 + chunk.cz);
+    for (const m of [pineMesh, leafMesh]) {
+      if (m) {
+        chunk.treeMeshes.push(m);
+        chunk.group.add(m);
+      }
+    }
+    if (band === 0 && chunk.flowers.length) {
+      const fm = this.makeInstanced(this.flowerGeo, this.flowerMat, chunk.flowers, 11);
+      if (fm) {
+        // Colour patches deterministically per flower.
+        const col = new THREE.Color();
+        chunk.flowers.forEach((_, i) => {
+          fm.setColorAt(i, col.copy(FLOWER_PALETTE[(i * 7 + chunk.cx + chunk.cz + 50) % FLOWER_PALETTE.length]));
+        });
+        if (fm.instanceColor) fm.instanceColor.needsUpdate = true;
+        fm.castShadow = false;
+        chunk.flowerMesh = fm;
+        chunk.group.add(fm);
+      }
+    }
+    chunk.instances =
+      chunk.treeMeshes.reduce((a, m) => a + m.count, 0) +
+      (chunk.rockMesh ? chunk.rockMesh.count : 0) +
+      (chunk.flowerMesh ? chunk.flowerMesh.count : 0);
+  }
+
+  private disposeChunk(key: string, chunk: Chunk) {
+    this.root.remove(chunk.group);
+    chunk.terrainGeo.dispose();
+    for (const m of chunk.treeMeshes) m.dispose();
+    chunk.rockMesh?.dispose();
+    chunk.flowerMesh?.dispose();
+    this.chunks.delete(key);
+  }
+
+  /** Loaded chunk meshes only (shared geometries/materials intentionally retained). */
+  dispose() {
+    for (const [key, chunk] of [...this.chunks.entries()]) this.disposeChunk(key, chunk);
+  }
+}

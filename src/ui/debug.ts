@@ -4,6 +4,8 @@
 export interface DebugStats {
   fps: number;
   drawCalls?: number;
+  chunks?: number; // loaded outer chunks
+  instances?: number; // visible instances (chunks + grass pool)
   postMs?: number; // cinematic chain cost (ms); undefined = post off
   postLabel?: string;
   speed: number; // m/s
@@ -44,6 +46,7 @@ export class DebugOverlay {
       `FPS      <b>${Math.round(s.fps)}</b>\n` +
       (s.drawCalls !== undefined ? `DRAW     calls <b>${s.drawCalls}</b>\n` : '') +
       (s.postMs !== undefined ? `POST     <b>${s.postLabel ?? 'grade+bloom'}</b> ${s.postMs.toFixed(1)} ms\n` : '') +
+      (s.chunks !== undefined ? `CHUNKS   loaded <b>${s.chunks}</b> · instances <b>${(s.instances ?? 0).toLocaleString('en-US')}</b>\n` : '') +
       `STATE    <b>${s.mounted ? 'RIDING' : 'ON FOOT'}</b> · ${s.gait}\n` +
       `SPEED    <b>${s.speed.toFixed(1)} m/s</b> (${kmh} km/h)\n` +
       `POS      x ${s.x.toFixed(1)} · y ${s.y.toFixed(1)} · z ${s.z.toFixed(1)}`;

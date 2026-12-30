@@ -8,6 +8,7 @@ import { buildProps, type CircleObstacle } from '../world/props';
 import { buildGrass, buildFlowers, type GrassField, type FlowerField } from '../world/grass';
 import { Sky } from '../world/sky';
 import { CinematicPost } from '../world/post';
+import { ChunkManager } from '../world/chunks';
 import { Player } from '../player/player';
 import { Horse } from '../horse/horse';
 import { DebugOverlay } from '../ui/debug';
@@ -32,6 +33,7 @@ export class Game {
   private grass: GrassField;
   private flowers: FlowerField;
   private terrain: { update: (dt: number) => void };
+  private chunks: ChunkManager;
   private post: CinematicPost;
   private debug: DebugOverlay;
 
@@ -63,6 +65,7 @@ export class Game {
     this.obstacles = props.obstacles;
     this.grass = buildGrass(this.heights, this.obstacles, this.scene);
     this.flowers = buildFlowers(this.heights, this.scene);
+    this.chunks = new ChunkManager(this.heights, this.scene);
 
     this.sky = new Sky(this.scene, this.renderer);
     this.sky.bindFog(this.scene);
@@ -165,6 +168,7 @@ export class Game {
     this.grass.update(dt, this.tmpFocus);
     this.flowers.update(dt, this.tmpFocus);
     this.terrain.update(dt); // drifting water normals
+    this.chunks.update(dt, this.tmpFocus); // streaming outer world (1 chunk/frame budget)
     this.sky.tick(dt); // cloud drift
     this.follow.update(this.tmpFocus, this.mounted, lookDX, lookDY, dt, this.heights);
     this.sky.updateShadowFocus(this.tmpFocus);
@@ -180,6 +184,8 @@ export class Game {
         drawCalls: this.renderer.info.render.calls,
         postMs: this.post.active ? this.post.costMs : undefined,
         postLabel: this.post.bloomEnabled ? 'grade+bloom' : 'grade only',
+        chunks: this.chunks.stats.loaded,
+        instances: this.chunks.stats.instances + CONFIG.grass.count,
         speed,
         mounted: this.mounted,
         gait: this.mounted ? this.horse.gait : this.player.grounded ? (speed > 5 ? 'sprinting' : speed > 0.6 ? 'walking' : 'standing') : 'jumping',
