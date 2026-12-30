@@ -1,58 +1,39 @@
-# 3D Models — credits & how to add your own
+# 3D Models — tumhare models lag gaye! 🎉
 
-## Models currently in the game (`public/models/`)
+## Abhi game me jo models chal rahe hain (`public/models/`)
 
-| File | Used for | Source | License |
-|------|----------|--------|---------|
-| `ferrari.glb` | sport cars + chase getaway car | three.js examples repo (`examples/models/gltf/ferrari.glb`, FBX2glTF) | Example asset via three.js — check upstream terms before any commercial release |
-| `xbot.glb` | hero + all pedestrians (idle/walk/run animations) | three.js examples repo (`examples/models/gltf/Xbot.glb`), character by Mixamo | Example asset via three.js |
-| `milktruck.glb` | SUV-class traffic | Khronos glTF Sample Models — CesiumMilkTruck | CC BY 4.0 (Cesium) — attribution: Cesium Milk Truck by Cesium |
-| `toycar.glb` | kei-class traffic | Khronos glTF Sample Models — ToyCar by Guido Odendahl, materials by Eric Chadwick | CC0 public domain |
+| File | Kahan use hota hai | Tumne diya |
+|------|--------------------|------------|
+| `goku/source/goku.fbx` + `goku/textures/` | **Hero character** + kuch pedestrians | `drip-goku-reupload.zip` (GitHub main se) |
+| `gojo.glb` | Pedestrians (Goku ke saath mix) | `satoru-gojo.zip` ki `.blend` file ko yahin **Blender se GLB me convert** kiya (browser `.blend` nahi chala sakta) |
+| `corvette/zr1.usdz` | sport cars + chase getaway car | `Chevrolet_Corvette_ZR1_C7.usdz` (GitHub main se) |
+| `corvette/stingray.usdz` | sedan, taxi, police cars | `Corvette_Stingray.usdz` |
+| `corvette/prerelease.usdz` | SUV + kei class cars | `chevrolet_corvette_c7_stingray_pre-release.usdz` |
 
-Reference screenshots you shared are saved in `reference/`.
+License note: ye tumne upload kiye hue models hain — inka asal license
+(tumhare source/sketchfab page) tum hi confirm kar sakte ho. Game me
+personal/demo use ke liye theek hain; commercial release se pehle
+authors ki terms check kar lena.
 
-Notes:
-- Ferrari & Milk Truck have separate wheel nodes, so their wheels **spin
-  with speed and the front wheels steer** (test-drive it!). The ToyCar is a
-  single merged mesh, so its wheels can't spin separately.
-- Sedan, taxi and police cars are still the built-in toon models. The
-  loader below swaps any class the moment you add a model for it.
+Reference screenshots `reference/` folder me hain.
 
-## Apne models lagana bohot easy hai
+## Walk vs sprint
+- Character clips (idle/walk/run) wale models me: walk clip 5 m/s tak,
+  uske upar **run clip alag se** bajta hai, aur playback speed bhi
+  ground speed ke hisaab se badalti hai — sprint saaf alag dikhega.
+- Bina clips wale models (Goku/Gojo) me game bones ko speed-based
+  swing deta hai: sprint pe swing tez + bada hota hai.
 
-1. Apni `.glb` files `public/models/` folder me daal do (free models hi use
-   karna jinka license commercial/personal use allow kare).
-2. `public/models/manifest.json` me naam likh do:
+## Loader kya-kya support karta hai
+`.glb`, `.gltf`, `.fbx`, `.obj`, `.usdz/.usda/.usdc` — sab chalega.
+`public/models/manifest.json` me naam likhte hi model game me aa jata hai:
+auto-scale, zameen pe alignment, car wheels spin + front steer (agar
+wheel alag nodes hon), spray-shop repaint (body/paint material ya sabse
+bada panel), character animations.
 
-```json
-{
-  "hero": "meri-character.glb",
-  "characters": ["meri-character.glb", "doosri-character.glb"],
-  "cars": {
-    "sport": "meri-sports-car.glb",
-    "sedan": "meri-sedan.glb",
-    "suv": "meri-suv.glb",
-    "taxi": "meri-taxi.glb",
-    "kei": "meri-chhoti-car.glb",
-    "police": "meri-police-car.glb"
-  },
-  "carPool": ["extra-car1.glb", "extra-car2.glb"]
-}
-```
-
-3. Bas — game khud scale/ground align kar lega, car ke wheels ghumayega,
-   character ke walk/run animations chalayega (agar model me clips hon).
-
-Tips for best results:
-- **Car facing:** agar car ulta drive kare to us entry ko
-  `"sport": { "f": "meri-car.glb", "forward": "-z" }` likh do
-  (options: `+z`, `-z`, `+x`, `-x`). Default auto-detect hota hai jab
-  wheel nodes ke naam `wheel_fl/fr/rl/rr` type ke hon.
-- **Wheels ghumne ke liye:** wheel alag node/mesh hona chahiye jiske naam
-  me `wheel`, `tire` ya `tyre` ho (steering wheel ko auto-ignore karta hai).
-- **Paint/spray:** body material ka naam `body` ya `paint` rakho to spray
-  shop usi ko repaint karega; warna sabse bada panel auto-pick hota hai.
-- **Character animations:** clips ke naam `idle`, `walk`, `run` hon to
-  perfect; bina clips wale model me game khud limb-swing walk laga deta hai.
-- **Police cars:** agar police GLB lagao to light-bar game abhi nahi lagata;
-  pehle test karke dekho, zaroorat padi to light-bar attachment add kar denge.
+Tips:
+- Car ulta chale to entry me `"forward": "-z"` (ya `+x`/`-x`) jod do.
+- Agar kisi model ke saath backdrop/floor plane aaye to loader use
+  auto-hide karke grounding sahi rakhta hai (wo "udta kaleen" bug fix).
+- `.blend` file ho to use pehle Blender me **File → Export → glTF 2.0 (.glb)**
+  karke do, ya zip bhej do — main convert kar dunga.

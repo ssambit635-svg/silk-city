@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { USDLoader } from 'three/examples/jsm/loaders/USDLoader.js';
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { toon } from './city';
 import type { CarKind, CarModel, Human } from './models';
@@ -38,6 +41,26 @@ export async function loadManifest(): Promise<Manifest | null> {
 
 type CharTemplate = { scene: THREE.Object3D; clips: THREE.AnimationClip[] };
 type CarTemplate = { scene: THREE.Object3D; forward?: string };
+
+const IGNORE_RE = /fabric|backdrop|studio|cyclorama|ground|sweep/i;
+/** Backdrop/floor planes in some models must not become a "flying carpet" under the car. */
+function hideIgnored(root: THREE.Object3D) {
+  root.traverse((o) => {
+    if (o instanceof THREE.Mesh && IGNORE_RE.test(o.name || '') && !(o as THREE.SkinnedMesh).isSkinnedMesh) o.visible = false;
+  });
+}
+/** Bounding box over visible meshes, skipping backdrop/floor pieces. */
+function measureBox(root: THREE.Object3D) {
+  const box = new THREE.Box3();
+  const tmp = new THREE.Box3();
+  root.traverse((o) => {
+    if (o instanceof THREE.Mesh && !IGNORE_RE.test(o.name || '')) {
+      o.geometry.computeBoundingBox();
+      if (o.geometry.boundingBox) box.union(tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld));
+    }
+  });
+  return box;
+}
 
 function stripCameras(root: THREE.Object3D) {
   const dead: THREE.Object3D[] = [];
@@ -109,8 +132,8 @@ function findNode(root: THREE.Object3D, pred: (n: string) => boolean): THREE.Obj
 /** Yaw whose direction is (sin yaw, cos yaw), or null when unknown. */
 function characterFacing(root: THREE.Object3D): number | null {
   root.updateMatrixWorld(true);
-  const foot = findNode(root, (n) => /leftfoot|left_foot/i.test(n) && !/toe/i.test(n));
-  const toe = findNode(root, (n) => /lefttoe|left_toe/i.test(n));
+  const foot = findNode(root, (n) => /(leftfoot|foot[._]l)/i.test(n) && !/toe/i.test(n));
+  const toe = findNode(root, (n) => /(lefttoe|toe[._]l)/i.test(n));
   if (!foot || !toe) return null;
   const a = foot.getWorldPosition(new THREE.Vector3());
   const b = toe.getWorldPosition(new THREE.Vector3());
@@ -120,14 +143,34 @@ function characterFacing(root: THREE.Object3D): number | null {
 
 function carFacing(root: THREE.Object3D): number | null {
   root.updateMatrixWorld(true);
-  const bySuffix = (suf: string) => findNode(root, (n) => n.toLowerCase().endsWith(suf));
-  const fl = bySuffix('_fl'), fr = bySuffix('_fr'), rl = bySuffix('_rl'), rr = bySuffix('_rr');
-  if (!fl || !fr || !rl || !rr) return null;
-  const mid = (a: THREE.Object3D, b: THREE.Object3D) =>
-    a.getWorldPosition(new THREE.Vector3()).add(b.getWorldPosition(new THREE.Vector3())).multiplyScalar(0.5);
-  const f = mid(fl, fr), r = mid(rl, rr);
-  const dx = f.x - r.x, dz = f.z - r.z;
-  return Math.hypot(dx, dz) > 0.1 ? Math.atan2(dx, dz) : null;
+  const corner = (pats: RegExp[]) => {
+    for (const re of pats) { const n = findNode(root, (x) => re.test(x.toLowerCase())); if (n) return n; }
+    return null;
+  };
+  const fl = corner([/_fl$/, /^fl_/, /(^|[^a-z])fl([^a-z]|$)/, /ft[^a-z]*l([^a-z]|$)/, /front[^a-z]*l/]);
+  const fr = corner([/_fr$/, /^fr_/, /(^|[^a-z])fr([^a-z]|$)/, /ft[^a-z]*r([^a-z]|$)/, /front[^a-z]*r/]);
+  const rl = corner([/_rl$/, /^rl_/, /(^|[^a-z])rl([^a-z]|$)/, /(bk|back|rear)[^a-z]*l([^a-z]|$)/]);
+  const rr = corner([/_rr$/, /^rr_/, /(^|[^a-z])rr([^a-z]|$)/, /(bk|back|rear)[^a-z]*r([^a-z]|$)/]);
+  if (fl && fr && rl && rr) {
+    const mid = (a: THREE.Object3D, b: THREE.Object3D) =>
+      a.getWorldPosition(new THREE.Vector3()).add(b.getWorldPosition(new THREE.Vector3())).multiplyScalar(0.5);
+    const f = mid(fl, fr), r = mid(rl, rr);
+    const dx = f.x - r.x, dz = f.z - r.z;
+    if (Math.hypot(dx, dz) > 0.1) return Math.atan2(dx, dz);
+  }
+  /* fallback: the windshield/glass usually sits forward of the cabin centre */
+  const glass = findNode(root, (n) => /glass|windshield/i.test(n));
+  if (glass) {
+    const box = measureBox(root);
+    if (!box.isEmpty()) {
+      const size = box.getSize(new THREE.Vector3());
+      const centre = box.getCenter(new THREE.Vector3());
+      const gc = new THREE.Box3().setFromObject(glass).getCenter(new THREE.Vector3());
+      if (size.x > size.z && Math.abs(gc.x - centre.x) > size.x * 0.04) return gc.x > centre.x ? Math.PI / 2 : -Math.PI / 2;
+      if (size.z >= size.x && Math.abs(gc.z - centre.z) > size.z * 0.04) return gc.z > centre.z ? 0 : Math.PI;
+    }
+  }
+  return null;
 }
 
 function forwardYaw(cfg?: string): number | null {
@@ -155,7 +198,8 @@ function normalize(model: THREE.Object3D, target: number, byHeight: boolean, fac
   chassis.add(orient);
   outer.add(chassis);
   orient.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(orient);
+  const box = measureBox(orient);
+  if (box.isEmpty()) box.setFromObject(orient);
   const size = box.getSize(new THREE.Vector3());
   const denom = byHeight ? size.y : Math.max(size.x, size.z);
   const s = denom > 0 ? target / denom : 1;
@@ -193,6 +237,7 @@ function rigWheels(outer: THREE.Object3D, model: THREE.Object3D): WheelRig[] {
 function carFromTemplate(tpl: CarTemplate, kind: CarKind, paint: string): CarModel {
   const model = tpl.scene.clone(true);
   stripCameras(model);
+  hideIgnored(model);
   const paintMats = toonify(model);
   const target = kind === 'kei' ? 3.7 : 4.5;
   const facing = carFacing(model) ?? forwardYaw(tpl.forward);
@@ -222,6 +267,7 @@ function carFromTemplate(tpl: CarTemplate, kind: CarKind, paint: string): CarMod
 function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Human {
   const model = skeletonClone(tpl.scene);
   stripCameras(model);
+  hideIgnored(model);
   toonify(model);
   if (tint) {
     const seen = new Set<THREE.Material>();
@@ -250,9 +296,14 @@ function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Human {
   const run = pick('run') ?? walk;
   let current: THREE.AnimationAction | null = null;
   /* procedural limb-swing fallback for models shipped without clips */
-  const bone = (re: RegExp) => findNode(model, (n) => re.test(n));
-  const legL = bone(/leftupleg|left_upleg/i), legR = bone(/rightupleg|right_upleg/i);
-  const armL = bone(/leftarm|left_arm/i), armR = bone(/rightarm|right_arm/i);
+  const bone = (...res: RegExp[]) => {
+    for (const re of res) { const n = findNode(model, (x) => re.test(x)); if (n) return n; }
+    return null;
+  };
+  const legL = bone(/leftupleg|upleg_l|upper_leg\.l|upperleg_l|thigh_l|thigh\.l|left.*thigh|thigh.*left/i, /leg_l|left_?leg/i);
+  const legR = bone(/rightupleg|upleg_r|upper_leg\.r|upperleg_r|thigh_r|thigh\.r|right.*thigh|thigh.*right/i, /leg_r|right_?leg/i);
+  const armL = bone(/leftarm|upper_arm\.l|upperarm_l|arm_l/i, /left_?arm/i);
+  const armR = bone(/rightarm|upper_arm\.r|upperarm_r|arm_r/i, /right_?arm/i);
   const baseQ = new Map<THREE.Object3D, THREE.Quaternion>();
   [legL, legR, armL, armR].forEach((b) => { if (b) baseQ.set(b, b.quaternion.clone()); });
   const tmpQ = new THREE.Quaternion();
@@ -262,12 +313,15 @@ function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Human {
     root: outer, body: chassis, head: new THREE.Mesh(),
     animate(dt, speed, air) {
       if (actions.size) {
-        const want = air || speed > 3.4 ? run : speed > 0.3 ? walk : idle;
+        /* walk clip below ~5 m/s, run clip above: sprinting must look different from walking */
+        const want = air || speed > 5 ? run : speed > 0.3 ? walk : idle;
         if (want && want !== current) {
           want.reset().fadeIn(0.18).play();
           current?.fadeOut(0.18);
           current = want;
         }
+        if (walk && walk !== run) walk.timeScale = THREE.MathUtils.clamp(speed / 2.4, 0.55, 1.5);
+        if (run && run !== walk) run.timeScale = THREE.MathUtils.clamp(speed / 5.2, 0.7, 1.6);
         mixer.update(dt);
       } else {
         phase += dt * (speed > 0.3 ? 4 + speed * 1.6 : 0);
@@ -297,7 +351,23 @@ export class AssetLibrary {
     const lib = new AssetLibrary();
     const loader = new GLTFLoader();
     const grab = async (file: string) => {
-      try { return await loader.loadAsync(BASE + file); } catch { return null; }
+      const url = BASE + file;
+      try {
+        if (/\.fbx$/i.test(file)) {
+          const g = await new FBXLoader().loadAsync(url);
+          return { scene: g as THREE.Object3D, animations: ((g as THREE.Group & { animations?: THREE.AnimationClip[] }).animations ?? []) as THREE.AnimationClip[] };
+        }
+        if (/\.(usdz|usda|usdc|usd)$/i.test(file)) {
+          const g = await new USDLoader().loadAsync(url);
+          return { scene: g as THREE.Object3D, animations: [] as THREE.AnimationClip[] };
+        }
+        if (/\.obj$/i.test(file)) {
+          const g = await new OBJLoader().loadAsync(url);
+          return { scene: g as THREE.Object3D, animations: [] as THREE.AnimationClip[] };
+        }
+        const g = await loader.loadAsync(url);
+        return { scene: g.scene as THREE.Object3D, animations: g.animations };
+      } catch { return null; }
     };
     const jobs: Promise<void>[] = [];
     if (m.hero) jobs.push(grab(m.hero).then((g) => { if (g) lib.hero = { scene: g.scene, clips: g.animations }; }));
