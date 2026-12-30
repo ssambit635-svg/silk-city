@@ -54,17 +54,31 @@ export const CONFIG = {
     extent: 95, // orthographic half-extent around the focus point
   },
   props: {
-    trees: 1150,
+    trees: 1700,
     rocks: 280,
     huts: 7,
   },
   spawn: { x: 0, z: 74 }, // village plateau
   grass: {
-    count: 9000, // instanced tufts in the pool around the player
-    radius: 85, // metres; density thins toward this ring
-    resscatterDistance: 18, // re-scatter when the player moves this far (m)
-    windStrength: 0.16, // shader sway amplitude
+    // Scale rule: blades are real-world sized — tuft height 0.3..0.9 units
+    // against the 1.8-unit player. Geometry carries the curve; instances vary it.
+    count: 5000, // instanced tufts in the pool around the player
+    radius: 80, // metres; no grass beyond this
+    denseRadius: 60, // full density inside this; thins out between here and radius
+    resscatterDistance: 16, // re-scatter when the player moves this far (m)
+    windStrength: 0.24, // shader sway amplitude
     windSpeed: 1.4, // shader sway speed multiplier
+    playerBendRadius: 1.5, // blades bend aside within this distance of the player (m)
+    playerBendStrength: 0.45, // how far blades lean away when brushed
+    barePathDistance: 2.8, // no grass this close to the dirt path (m)
+  },
+  flowers: {
+    clumps: 46, // flower patches scattered on grassland (static, island-wide)
+    perClump: 10, // flowers per patch (approx)
+  },
+  path: {
+    width: 2.6, // dirt path half-width blend (m)
+    depress: 0.08, // how far the path mesh sits below the surrounding grass (m)
   },
   atmosphere: {
     fogDensity: 0.00085, // exponential fog density (height-attenuated on ground/props)

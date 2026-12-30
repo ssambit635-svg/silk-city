@@ -5,7 +5,7 @@ import { FollowCamera } from './camera';
 import { Heightfield } from '../world/heightfield';
 import { buildTerrain } from '../world/terrain';
 import { buildProps, type CircleObstacle } from '../world/props';
-import { buildGrass, type GrassField } from '../world/grass';
+import { buildGrass, buildFlowers, type GrassField, type FlowerField } from '../world/grass';
 import { Sky } from '../world/sky';
 import { Player } from '../player/player';
 import { Horse } from '../horse/horse';
@@ -29,6 +29,7 @@ export class Game {
   private sky: Sky;
   private obstacles: CircleObstacle[];
   private grass: GrassField;
+  private flowers: FlowerField;
   private debug: DebugOverlay;
 
   private clock = new THREE.Clock();
@@ -58,6 +59,7 @@ export class Game {
     const props = buildProps(this.heights, this.scene);
     this.obstacles = props.obstacles;
     this.grass = buildGrass(this.heights, this.obstacles, this.scene);
+    this.flowers = buildFlowers(this.heights, this.scene);
 
     this.sky = new Sky(this.scene);
     this.sky.bindFog(this.scene);
@@ -151,6 +153,7 @@ export class Game {
     }
 
     this.grass.update(dt, this.tmpFocus);
+    this.flowers.update(dt, this.tmpFocus);
     this.follow.update(this.tmpFocus, this.mounted, lookDX, lookDY, dt, this.heights);
     this.sky.updateShadowFocus(this.tmpFocus);
 

@@ -45,6 +45,12 @@ function fbm(x: number, z: number, seed: number, octaves: number): number {
   return sum / norm; // 0..1
 }
 
+/** High-frequency patch noise (0..1) for ground colour detail:
+ *  dry-earth patches, moss variation. ~20 m features. */
+export function detailNoise(x: number, z: number): number {
+  return fbm(x * 0.045 + 3.1, z * 0.045, 9021, 2);
+}
+
 export class Heightfield {
   readonly size = CONFIG.world.size;
   private readonly n = CONFIG.world.segments + 1; // grid resolution

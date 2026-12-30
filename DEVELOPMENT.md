@@ -115,11 +115,38 @@ plus `src/config.ts` values (`grass`, `atmosphere`).
   cooler for contrast, and ACES tone mapping (`core/game.ts`) keeps
   colours from washing out. Sky dome gradient + sun glow unchanged in form.
 
-**Draw calls (measured):** the whole scene is **41 meshes** (4 instanced:
-pines, broadleaf, rocks, grass = 10,430 instances total, ~407k triangles),
-so a frame costs roughly **55–65 draw calls** including the shadow pass.
+**Draw calls (measured):** the whole scene is **44 meshes** (7 instanced:
+4 tree variants, rocks, grass, flowers ≈ 7,400 instances, ~916k triangles),
+so a frame costs roughly **55–70 draw calls** including the shadow pass.
 Read the exact live number in the debug overlay (`DRAW calls N`, backquote
 toggles). Budget: 60 fps desktop, 30 fps mid-range Android.
+
+## Scale rules (Phase 1.6 — grass / huts / terrain surface)
+
+- **Player height = 1.8 units is the base reference.** Nothing is scaled
+  from arbitrary numbers anymore.
+- **Grass**: each tuft is 7 curved, segmented blades with per-blade tilt;
+  blade heights 0.34–0.86 in geometry (world ≈0.3–0.9 after instance scale),
+  dark base → lighter tips. Density is full within 60 m of the player,
+  thins to zero at 80 m (`CONFIG.grass.denseRadius` / `radius`); bare near
+  the path (2.8 m), huts, boulders and steep slopes. Wind bends blades via a
+  layered-sine noise in the vertex shader, and blades brush aside within
+  1.5 m of the player/horse. Ground moisture drives the instance tint
+  (straw on dry ground, lush green when wet); ~46 static flower clumps.
+- **Huts**: footprint 5×4 m, walls 3 m, total ≈5.4 m ≈ **3× player height**,
+  roof overhangs walls by 0.8 m with a curved layered-thatch profile,
+  stone base 0.3 m + dirt apron, light-brown vertical-plank walls,
+  sliding door, warm paper windows, porch posts and a low fence.
+  Clusters of 2–4 (village 4, forest 3, coast 2), ≥15 m from spawn, each
+  rotated to face the dirt path; grounded on the lowest footprint corner.
+- **Dirt path** (`world/path.ts`): one main route (south coast → village →
+  forest huts → NW spur) + NE ridge and SE coast branches. Terrain vertex
+  colours blend a soft dirt edge into a worn dark centre and the mesh sits
+  ~0.08 m lower on the path. Grass keeps clear of it.
+- **Terrain surface**: a second detail-noise layer adds dry-earth patches
+  (arid) and dark moss (near water, wet), plus a repeating grain texture
+  for walking-distance detail. Rock outcrops (2–3 per cluster) sit on
+  steep slopes.
 
 ## Phase 1 scope (done criteria)
 
