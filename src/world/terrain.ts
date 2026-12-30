@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG, clamp, smoothstep } from '../config';
-import { detailNoise, type Heightfield } from './heightfield';
+import { detailNoise, LAKE, STREAM_POINTS, type Heightfield } from './heightfield';
 import { distToPath } from './path';
 import { injectHeightFog } from './heightfog';
 
@@ -26,6 +26,7 @@ const C = {
   moss: new THREE.Color('#43633a'),
   pathEdge: new THREE.Color('#97835f'),
   pathCentre: new THREE.Color('#6f5b40'),
+  rockLight: new THREE.Color('#a39a8c'),
 };
 
 export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
@@ -69,9 +70,13 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
       col.multiplyScalar(0.9 + det * 0.18);
       // Bare earth creeps in on gentle slopes before rock takes over.
       col.lerp(C.earth, smoothstep(0.08, 0.3, slope) * 0.65);
-      col.lerp(C.rock, smoothstep(0.27, 0.5, slope));
-      // Scree near the tops.
-      col.lerp(C.scree, smoothstep(34, 58, h) * 0.45);
+      // Scree fans at slope bottoms, then rock — by steepness AND by height
+      // (above ~55 m the peaks go bare rock even where the face is gentler).
+      col.lerp(C.scree, smoothstep(0.16, 0.3, slope) * (1 - smoothstep(0.42, 0.58, slope)) * smoothstep(35, 70, h) * 0.7);
+      const rockF = Math.max(smoothstep(0.27, 0.5, slope), smoothstep(50, 92, h) * 0.85);
+      col.lerp(C.rock, rockF);
+      // Pale exposed crestrock on gentle high faces (ridge edges catch light).
+      col.lerp(C.rockLight, smoothstep(0.42, 0.14, slope) * smoothstep(85, 160, h) * 0.65);
       // Sand band at the coast, only where the ground is still gentle.
       const sandF = smoothstep(water + 2.6, water + 0.5, h) * smoothstep(0.42, 0.14, slope);
       col.lerp(C.sand, sandF);
@@ -133,4 +138,65 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = water;
   scene.add(waterMesh);
+
+  // Stream + lake: reflective water following the carved channel.
+  const streamMat = new THREE.MeshPhongMaterial({
+    color: new THREE.Color('#2f6d94'),
+    specular: new THREE.Color('#cfe8ff'),
+    shininess: 110,
+    transparent: true,
+    opacity: 0.9,
+  });
+  injectHeightFog(streamMat);
+  {
+    // Ribbon: stations every ~7 m along the stream polyline.
+    const stations: [number, number][] = [];
+    for (let i = 0; i < STREAM_POINTS.length - 1; i++) {
+      const [ax, az] = STREAM_POINTS[i];
+      const [bx, bz] = STREAM_POINTS[i + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      const steps = Math.max(1, Math.round(len / 7));
+      for (let k = 0; k < steps; k++) {
+        stations.push([ax + ((bx - ax) * k) / steps, az + ((bz - az) * k) / steps]);
+      }
+    }
+    stations.push(STREAM_POINTS[STREAM_POINTS.length - 1]);
+    const posArr: number[] = [];
+    const normArr: number[] = [];
+    const idxArr: number[] = [];
+    stations.forEach(([sx, sz], i) => {
+      const next = stations[Math.min(i + 1, stations.length - 1)];
+      const prev = stations[Math.max(i - 1, 0)];
+      let dx = next[0] - prev[0];
+      let dz = next[1] - prev[1];
+      const dl = Math.hypot(dx, dz) || 1;
+      dx /= dl;
+      dz /= dl;
+      const px = -dz;
+      const pz = dx;
+      const hw = 1.8;
+      const y = heights.heightAt(sx, sz) + 0.55;
+      posArr.push(sx + px * hw, y, sz + pz * hw, sx - px * hw, y, sz - pz * hw);
+      normArr.push(0, 1, 0, 0, 1, 0);
+      if (i > 0) {
+        const a = (i - 1) * 2;
+        idxArr.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    });
+    const ribbon = new THREE.BufferGeometry();
+    ribbon.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+    ribbon.setAttribute('normal', new THREE.Float32BufferAttribute(normArr, 3));
+    ribbon.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((posArr.length / 3) * 2), 2));
+    ribbon.setIndex(idxArr);
+    const streamMesh = new THREE.Mesh(ribbon, streamMat);
+    scene.add(streamMesh);
+
+    // Lake disc in the south-meadow basin.
+    const lakeY = heights.heightAt(LAKE.x, LAKE.z) + 1.05;
+    const lakeGeo = new THREE.CircleGeometry(LAKE.r, 36);
+    lakeGeo.rotateX(-Math.PI / 2);
+    const lake = new THREE.Mesh(lakeGeo, streamMat);
+    lake.position.set(LAKE.x, lakeY, LAKE.z);
+    scene.add(lake);
+  }
 }

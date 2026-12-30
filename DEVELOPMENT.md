@@ -115,9 +115,10 @@ plus `src/config.ts` values (`grass`, `atmosphere`).
   cooler for contrast, and ACES tone mapping (`core/game.ts`) keeps
   colours from washing out. Sky dome gradient + sun glow unchanged in form.
 
-**Draw calls (measured):** the whole scene is **44 meshes** (7 instanced:
-4 tree variants, rocks, grass, flowers ≈ 7,400 instances, ~916k triangles),
-so a frame costs roughly **55–70 draw calls** including the shadow pass.
+**Draw calls (measured):** the whole scene is **50 meshes** (11 instanced:
+6 tree variants, shrubs ×2, rocks, grass, flowers ≈ 10,300 instances,
+~1.19M triangles worst-case incl. hidden grass samples),
+so a frame costs roughly **60–75 draw calls** including the shadow pass.
 Read the exact live number in the debug overlay (`DRAW calls N`, backquote
 toggles). Budget: 60 fps desktop, 30 fps mid-range Android.
 
@@ -147,6 +148,36 @@ toggles). Budget: 60 fps desktop, 30 fps mid-range Android.
   (arid) and dark moss (near water, wet), plus a repeating grain texture
   for walking-distance detail. Rock outcrops (2–3 per cluster) sit on
   steep slopes.
+
+## Valley environment (Phase 1.7)
+
+The island is now a **mountain valley ~1.5 km wide**, open to the south:
+a gently undulating meadow floor (2–14 m, tilting down southward) with
+ridges rising on the east, west and north to **200–300 m** (soft-capped),
+five named peaks with rocky fbm breakup, and exposed rock faces above
+~55 m (darker base, pale crest edges, scree fans at slope bottoms).
+Heightfield peaks are masked off over the meadow core so their skirts
+never flood the valley floor.
+
+- **Stream + lake**: a carved channel winds from the north headwall
+  through the meadow to a lake basin in the south (`world/heightfield.ts`
+  `STREAM_POINTS` / `LAKE`). A reflective ribbon follows the channel and
+  a disc fills the lake (`world/terrain.ts`).
+- **Grass**: 9 curved blades per tuft (wider, lighter — reads as clumps,
+  not spikes), 6,000 instances re-scattering around the player, full
+  density to 70 m, thinning to zero at 120 m. Wind = layered-sine noise
+  in the vertex shader; blades brush aside near the player/horse.
+  Flower patches cluster on the detail-noise field and along the stream
+  banks (blue / orange / white / red).
+- **Trees & LOD**: zoned placement — broadleaf on the valley floor and
+  along the stream, conifers on the mid-slopes, **nothing above the
+  95 m rock line**. 4 detailed variants near the valley centre grade to
+  2-piece simple variants beyond 520 m (distance-graded LOD, all
+  instanced). Shrubs ring the mountain base; red-berry bushes favour
+  the stream banks.
+- **Instancing everywhere**: terrain 1 draw, water/stream/lake 3,
+  trees 6, shrubs 2, rocks 1, grass 1, flowers 1, huts 1 (+1 windows).
+  Player/horse/HUD/controls/camera untouched by this pass.
 
 ## Phase 1 scope (done criteria)
 

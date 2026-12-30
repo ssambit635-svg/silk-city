@@ -3,7 +3,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { CONFIG, clamp } from '../config';
 import type { Heightfield } from './heightfield';
 import { injectHeightFog } from './heightfog';
-import { nearestPathPoint, distToPath } from './path';
+import { nearestPathPoint } from './path';
+import { distToStream } from './heightfield';
 
 /*
  * Low-poly props at true scale (player = 1.8 units is the base reference):
@@ -132,6 +133,47 @@ function broadleafB(): THREE.BufferGeometry {
   return merge(parts);
 }
 
+/** Distance-graded LOD: far trees use these 2-piece geometries. */
+function pineSimple(): THREE.BufferGeometry {
+  return merge([
+    paint(new THREE.CylinderGeometry(0.14, 0.22, 3, 5).translate(0, 1.5, 0), '#5d4230'),
+    paint(new THREE.ConeGeometry(1.7, 4.6, 7).translate(0, 4.6, 0), '#2f5a38'),
+  ]);
+}
+function leafSimple(): THREE.BufferGeometry {
+  return merge([
+    paint(new THREE.CylinderGeometry(0.15, 0.24, 2.8, 5).translate(0, 1.4, 0), '#6b4a34'),
+    paint(new THREE.IcosahedronGeometry(1.8, 0).translate(0, 3.9, 0), '#5d8340'),
+  ]);
+}
+
+function bushGeometry(berry: boolean): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const greens = ['#3f6128', '#4a6e30', '#38541f'];
+  const blobs: [number, number, number, number][] = [
+    [0, 0.55, 0, 0.62],
+    [0.45, 0.42, 0.15, 0.45],
+    [-0.42, 0.45, -0.12, 0.48],
+  ];
+  blobs.forEach(([x, y, z, r], i) => {
+    parts.push(paint(new THREE.IcosahedronGeometry(r, 1).scale(1.15, 0.75, 1.15).translate(x, y, z), greens[i % greens.length]));
+  });
+  if (berry) {
+    const rnd = mulberry32(55);
+    for (let k = 0; k < 10; k++) {
+      const a = rnd() * Math.PI * 2;
+      const rr2 = 0.3 + rnd() * 0.35;
+      parts.push(
+        paint(
+          new THREE.IcosahedronGeometry(0.05, 0).translate(Math.cos(a) * rr2, 0.75 + rnd() * 0.3, Math.sin(a) * rr2),
+          '#c23b2e',
+        ),
+      );
+    }
+  }
+  return merge(parts);
+}
+
 function rockGeometry(): THREE.BufferGeometry {
   const g = new THREE.IcosahedronGeometry(1, 0);
   const pos = g.attributes.position;
@@ -177,16 +219,16 @@ function thatchRoofGeometry(): THREE.BufferGeometry {
   const pt = (xi: number, [z, y]: [number, number]): [number, number, number] => [xs[xi], y, z];
   const colAt = (zi: number, xi: number): THREE.Color => {
     const isLip = zi === 0 || zi === profile.length - 1;
-    if (isLip) return tmp.copy(underCol);
+    if (isLip) return tmp.copy(underCol).clone();
     const z = Math.abs(profile[zi][0]);
-    if (z < 0.45) return tmp.copy(ridgeCol);
+    if (z < 0.45) return tmp.copy(ridgeCol).clone();
     // Layered bands: alternate by profile segment, jitter per vertex.
     const seg = Math.min(profZ.length - 2, Math.floor((z / halfSpan) * (profZ.length - 1)));
     tmp.copy(seg % 2 ? bandA : bandB);
-    const j = 0.92 + rnd() * 0.14;
+    const j = 0.94 + rnd() * 0.1;
     tmp.multiplyScalar(j);
     void xi;
-    return tmp;
+    return tmp.clone();
   };
 
   for (let zi = 0; zi < profile.length - 1; zi++) {
@@ -346,13 +388,22 @@ export function buildProps(
     yaw: number;
     s: number;
   }
-  const treeSpots: Record<'pineA' | 'pineB' | 'leafA' | 'leafB', Spot[]> = { pineA: [], pineB: [], leafA: [], leafB: [] };
+  const treeSpots: Record<'pineA' | 'pineB' | 'leafA' | 'leafB' | 'pineS' | 'leafS', Spot[]> = {
+    pineA: [],
+    pineB: [],
+    leafA: [],
+    leafB: [],
+    pineS: [],
+    leafS: [],
+  };
+  const shrubSpots: Spot[] = [];
+  const berrySpots: Spot[] = [];
   const rockSpots: Spot[] = [];
   const spawnClear = 58;
 
   const validTreeGround = (x: number, z: number, y: number) => {
-    if (y < 1.1 || y > 36) return false;
-    if (heights.slopeAt(x, z) > 0.42) return false;
+    if (y < 1.1 || y >= CONFIG.props.treeLineH) return false; // stops at the rock line
+    if (heights.slopeAt(x, z) > 0.5) return false;
     if (Math.hypot(x - CONFIG.spawn.x, z - CONFIG.spawn.z) < spawnClear) return false;
     return true;
   };
@@ -360,49 +411,90 @@ export function buildProps(
     const y = heights.heightAt(x, z);
     const moist = heights.moistureAt(x, z);
     const s = 0.78 + rnd() * 0.65;
-    const wantPine = y > 15 || moist > 0.66;
-    const key = wantPine ? (rnd() < 0.45 ? 'pineB' : 'pineA') : rnd() < 0.45 ? 'leafB' : 'leafA';
+    const far = Math.hypot(x, z) > 520; // distance-graded LOD
+    const pine = y >= CONFIG.props.coniferMinH || (y > 12 && moist > 0.66);
+    const key = pine
+      ? far
+        ? 'pineS'
+        : rnd() < 0.45
+          ? 'pineB'
+          : 'pineA'
+      : far
+        ? 'leafS'
+        : rnd() < 0.45
+          ? 'leafB'
+          : 'leafA';
     treeSpots[key].push({ x, z, y, yaw: rnd() * Math.PI * 2, s });
   };
 
-  // Forest stands (70%) seeded in wet ground + lone trees elsewhere (30%).
+  // Stands seeded by zone (slope forest / valley+stream) + lone trees.
   let treeCount = 0;
   let guard = 0;
   while (treeCount < CONFIG.props.trees && guard++ < CONFIG.props.trees * 40) {
-    if (rnd() < 0.72) {
+    const mode = rnd();
+    if (mode < 0.78) {
+      // Stand centre: slope forest (40%) or valley/stream grove (38%).
+      const slopeStand = mode < 0.4;
       let cx = 0;
       let cz = 0;
-      let cy = -99;
-      for (let k = 0; k < 24; k++) {
+      let found = false;
+      for (let k = 0; k < 24 && !found; k++) {
         const x = (rnd() * 2 - 1) * half;
         const z = (rnd() * 2 - 1) * half;
         const y = heights.heightAt(x, z);
-        if (y > 1.5 && y < 24 && heights.moistureAt(x, z) > 0.5 && heights.slopeAt(x, z) < 0.38) {
-          cx = x;
-          cz = z;
-          cy = y;
-          break;
+        if (!validTreeGround(x, z, y)) continue;
+        if (slopeStand) {
+          if (y < CONFIG.props.coniferMinH * 0.7 || heights.moistureAt(x, z) < 0.42) continue;
+        } else {
+          if (y >= CONFIG.props.coniferMinH) continue;
+          if (distToStream(x, z) > 70 && heights.moistureAt(x, z) < 0.5) continue;
         }
+        cx = x;
+        cz = z;
+        found = true;
       }
-      if (cy < 0) continue;
+      if (!found) continue;
       const a = rnd() * Math.PI * 2;
       const r = Math.pow(rnd(), 0.7) * 13;
       const x = cx + Math.cos(a) * r;
       const z = cz + Math.sin(a) * r;
-      const y = heights.heightAt(x, z);
-      if (!validTreeGround(x, z, y)) continue;
+      if (!validTreeGround(x, z, heights.heightAt(x, z))) continue;
       pushTree(x, z);
       treeCount++;
     } else {
+      // Lone tree: sparse singles on open ground.
       const x = (rnd() * 2 - 1) * half;
       const z = (rnd() * 2 - 1) * half;
       const y = heights.heightAt(x, z);
       if (!validTreeGround(x, z, y)) continue;
       const moist = heights.moistureAt(x, z);
-      if (rnd() > clamp((moist - 0.38) * 2.2, 0.03, 1)) continue;
+      if (rnd() > clamp((moist - 0.35) * 2.0, 0.04, 1)) continue;
       pushTree(x, z);
       treeCount++;
     }
+  }
+
+  // Shrubs at the mountain base; berry bushes near the valley floor / stream.
+  let sGuard = 0;
+  while (shrubSpots.length < CONFIG.props.shrubs && sGuard++ < CONFIG.props.shrubs * 24) {
+    const x = (rnd() * 2 - 1) * half;
+    const z = (rnd() * 2 - 1) * half;
+    const y = heights.heightAt(x, z);
+    if (y < 3 || y > 52) continue;
+    if (heights.slopeAt(x, z) > 0.5) continue;
+    if (heights.moistureAt(x, z) < 0.32) continue;
+    shrubSpots.push({ x, z, y: y - 0.08, yaw: rnd() * Math.PI * 2, s: 0.8 + rnd() * 1.1 });
+  }
+  sGuard = 0;
+  while (berrySpots.length < CONFIG.props.berryShrubs && sGuard++ < CONFIG.props.berryShrubs * 40) {
+    const x = (rnd() * 2 - 1) * half;
+    const z = (rnd() * 2 - 1) * half;
+    const y = heights.heightAt(x, z);
+    if (y < 1.2 || y > 26) continue;
+    if (heights.slopeAt(x, z) > 0.4) continue;
+    if (heights.moistureAt(x, z) < 0.45) continue;
+    if (distToStream(x, z) > 45 && rnd() > 0.3) continue;
+    berrySpots.push({ x, z, y: y - 0.08, yaw: rnd() * Math.PI * 2, s: 0.8 + rnd() * 0.9 });
   }
 
   // Rocks: general clusters + steep-slope outcrops, 2–3 per cluster.
@@ -462,6 +554,10 @@ export function buildProps(
   scatter(pineTreeB(), treeSpots.pineB, 0.15, true, true);
   scatter(broadleafA(), treeSpots.leafA, 0.15, true, true);
   scatter(broadleafB(), treeSpots.leafB, 0.15, true, true);
+  scatter(pineSimple(), treeSpots.pineS, 0.15, false, true);
+  scatter(leafSimple(), treeSpots.leafS, 0.15, false, true);
+  scatter(bushGeometry(false), shrubSpots, 0.05, false, true);
+  scatter(bushGeometry(true), berrySpots, 0.05, false, true);
   scatter(rockGeometry(), rockSpots, 0.05, false, true);
 
   // ---- huts: clusters of 2–4 facing the path, grounded, merged ----
@@ -521,7 +617,6 @@ export function buildProps(
   const winMesh = new THREE.Mesh(merge(allWindows), winMat);
   scene.add(winMesh);
 
-  void distToPath; // (used by grass/terrain; kept import for parity checks)
   return { obstacles };
 }
 

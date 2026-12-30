@@ -54,18 +54,22 @@ export const CONFIG = {
     extent: 95, // orthographic half-extent around the focus point
   },
   props: {
-    trees: 1700,
+    trees: 2200,
     rocks: 280,
+    shrubs: 650, // bushes at the mountain base / forest edge
+    berryShrubs: 130, // red-berry bushes near the valley floor
+    treeLineH: 95, // above this height: bare rock, no trees
+    coniferMinH: 22, // pines take over above this height (mid slopes)
     huts: 7,
   },
   spawn: { x: 0, z: 74 }, // village plateau
   grass: {
     // Scale rule: blades are real-world sized — tuft height 0.3..0.9 units
     // against the 1.8-unit player. Geometry carries the curve; instances vary it.
-    count: 5000, // instanced tufts in the pool around the player
-    radius: 80, // metres; no grass beyond this
-    denseRadius: 60, // full density inside this; thins out between here and radius
-    resscatterDistance: 16, // re-scatter when the player moves this far (m)
+    count: 6000, // instanced tufts in the pool around the player
+    radius: 120, // metres; no grass beyond this
+    denseRadius: 70, // full density inside this; thins out smoothly to radius
+    resscatterDistance: 30, // re-scatter when the player moves this far (m)
     windStrength: 0.24, // shader sway amplitude
     windSpeed: 1.4, // shader sway speed multiplier
     playerBendRadius: 1.5, // blades bend aside within this distance of the player (m)
@@ -73,8 +77,8 @@ export const CONFIG = {
     barePathDistance: 2.8, // no grass this close to the dirt path (m)
   },
   flowers: {
-    clumps: 46, // flower patches scattered on grassland (static, island-wide)
-    perClump: 10, // flowers per patch (approx)
+    clumps: 90, // flower patches scattered on grassland (static, island-wide)
+    perClump: 12, // flowers per patch (approx)
   },
   path: {
     width: 2.6, // dirt path half-width blend (m)

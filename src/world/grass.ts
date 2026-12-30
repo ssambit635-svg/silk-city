@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CONFIG, clamp } from '../config';
 import type { Heightfield } from './heightfield';
 import { distToPath } from './path';
+import { detailNoise, distToStream } from './heightfield';
 import { mulberry32, type CircleObstacle } from './props';
 
 /*
@@ -20,7 +21,7 @@ import { mulberry32, type CircleObstacle } from './props';
  * Plus a static scatter of small flower patches (one extra draw call).
  */
 
-const BLADE_RINGS = 4; // height segments per blade
+const BLADE_RINGS = 3; // height segments per blade
 
 /** One curved blade: segmented strip from base to a bent tip. Appends into arrays. */
 function pushBlade(
@@ -83,13 +84,15 @@ function tuftGeometry(): THREE.BufferGeometry {
   const colors: number[] = [];
   const normals: number[] = [];
   const rnd = mulberry32(4242);
-  const bases = [new THREE.Color('#3d5527'), new THREE.Color('#46582c'), new THREE.Color('#3a4f26')];
-  const tips = [new THREE.Color('#8aa653'), new THREE.Color('#9db86a'), new THREE.Color('#7f9c4c')];
-  for (let i = 0; i < 7; i++) {
-    const yaw = (i / 7) * Math.PI * 2 + rnd() * 0.7;
+  const bases = [new THREE.Color('#4f6633'), new THREE.Color('#5a7038'), new THREE.Color('#47602f')];
+  const tips = [new THREE.Color('#a4bd72'), new THREE.Color('#b5cb85'), new THREE.Color('#97b162')];
+  for (let i = 0; i < 9; i++) {
+    const yaw = (i / 9) * Math.PI * 2 + rnd() * 0.7;
     const h = 0.34 + rnd() * 0.52; // 0.34..0.86 — inside the 0.3..0.9 rule
-    const tilt = 0.12 + rnd() * 0.38;
-    pushBlade(positions, colors, normals, yaw, tilt, h, 0.075 + rnd() * 0.03, bases[i % 3], tips[i % 3], rnd);
+    const tilt = 0.1 + rnd() * 0.34;
+    // Wide blades (0.16–0.2 m at the base) so tufts read as grass clumps,
+    // not dark spikes, from walking distance.
+    pushBlade(positions, colors, normals, yaw, tilt, h, 0.16 + rnd() * 0.04, bases[i % 3], tips[i % 3], rnd);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -205,8 +208,8 @@ export function buildGrass(
   const q = new THREE.Quaternion();
   const e = new THREE.Euler();
   const col = new THREE.Color();
-  const dryTint = new THREE.Color('#cbb26a');
-  const lushTint = new THREE.Color('#7d9c52');
+  const dryTint = new THREE.Color('#e6d49c'); // light multipliers: tint, don't darken
+  const lushTint = new THREE.Color('#b9d29a');
   const center: { x: number; z: number } = { x: CONFIG.spawn.x, z: CONFIG.spawn.z };
   let windTime = 0;
 
@@ -232,10 +235,10 @@ export function buildGrass(
         const z = center.z + Math.sin(a) * r;
         if (Math.abs(x) > CONFIG.world.bound || Math.abs(z) > CONFIG.world.bound) continue;
         const h = heights.heightAt(x, z);
-        if (h < 1.0 || h > 34) continue; // water / high scree
+        if (h < 1.0 || h > 58) continue; // water / scree above the meadow slopes
         if (heights.slopeAt(x, z) > 0.32) continue; // steep = bare rock
         const moist = heights.moistureAt(x, z);
-        if (moist < 0.2) continue; // arid ground stays sparse
+        if (moist < 0.18) continue; // arid ground stays sparse
         if (distToPath(x, z) < cfg.barePathDistance) continue; // worn path is bare
         if (blocked(x, z)) continue; // huts / boulders
         const s = 0.85 + rnd() * 0.35; // keep world height inside 0.3..0.9
@@ -349,7 +352,7 @@ export function buildFlowers(heights: Heightfield, scene: THREE.Scene): FlowerFi
 
   interface Spot { x: number; z: number; h: number; yaw: number; s: number }
   const spots: Spot[] = [];
-  const palette = ['#ff9ecf', '#ffd75e', '#ffffff', '#b79aff', '#ff7a6b', '#ffb35e'].map((c) => new THREE.Color(c));
+  const palette = ['#6b9aff', '#ff9a3d', '#ffffff', '#ff5a4a', '#ff9ecf', '#ffd75e'].map((c) => new THREE.Color(c));
   const half = CONFIG.world.size / 2 - 120;
 
   let clumps = 0;
@@ -358,10 +361,13 @@ export function buildFlowers(heights: Heightfield, scene: THREE.Scene): FlowerFi
     const x = (rnd() * 2 - 1) * half;
     const z = (rnd() * 2 - 1) * half;
     const h = heights.heightAt(x, z);
-    if (h < 1.2 || h > 26) continue;
+    if (h < 1.2 || h > 30) continue;
     if (heights.slopeAt(x, z) > 0.3) continue;
     if (heights.moistureAt(x, z) < 0.42) continue;
     if (distToPath(x, z) < 3) continue; // not on the path
+    // Clustered by the detail-noise field (patchy meadow blooms, not even spread),
+    // with a preference for the stream banks.
+    if (detailNoise(x, z) < 0.52 && distToStream(x, z) > 26) continue;
     clumps++;
     const n = Math.round(CONFIG.flowers.perClump * (0.6 + rnd() * 0.8));
     for (let k = 0; k < n; k++) {

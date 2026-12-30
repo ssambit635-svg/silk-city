@@ -51,6 +51,43 @@ export function detailNoise(x: number, z: number): number {
   return fbm(x * 0.045 + 3.1, z * 0.045, 9021, 2);
 }
 
+/** Meadow stream: from the north headwall, winding through the valley
+ *  floor to the south lake. Terrain is carved along it; a water ribbon
+ *  follows the same points (see terrain.ts). */
+export const STREAM_POINTS: [number, number][] = [
+  [-30, -620],
+  [40, -480],
+  [-20, -320],
+  [30, -160],
+  [-10, -40],
+  [15, 90],
+  [0, 210],
+  [-15, 330],
+  [5, 470],
+  [0, 505], // ends at the lake
+];
+
+/** South-meadow lake centre (metres). */
+export const LAKE = { x: 0, z: 505, r: 52 };
+
+export function distToStream(x: number, z: number): number {
+  let best = Infinity;
+  for (let i = 0; i < STREAM_POINTS.length - 1; i++) {
+    const [ax, az] = STREAM_POINTS[i];
+    const [bx, bz] = STREAM_POINTS[i + 1];
+    const abx = bx - ax;
+    const abz = bz - az;
+    const len2 = abx * abx + abz * abz;
+    let tt = len2 > 0 ? ((x - ax) * abx + (z - az) * abz) / len2 : 0;
+    tt = Math.max(0, Math.min(1, tt));
+    const cx = ax + abx * tt;
+    const cz = az + abz * tt;
+    const d = Math.hypot(x - cx, z - cz);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
 export class Heightfield {
   readonly size = CONFIG.world.size;
   private readonly n = CONFIG.world.segments + 1; // grid resolution
@@ -67,7 +104,11 @@ export class Heightfield {
         const x = -half + (i / (this.n - 1)) * this.size;
         const z = -half + (j / (this.n - 1)) * this.size;
         this.grid[j * this.n + i] = this.analyticHeight(x, z);
-        this.moistureGrid[j * this.n + i] = fbm(x * 0.0013 + 31, z * 0.0013, this.seed + 21, 3);
+        const axisM = Math.abs(x - 120 * Math.sin(z * 0.0012));
+        this.moistureGrid[j * this.n + i] = Math.min(
+          1,
+          fbm(x * 0.0013 + 31, z * 0.0013, this.seed + 21, 3) + smoothstep(780, 360, axisM) * 0.3,
+        );
       }
     }
   }
@@ -77,27 +118,58 @@ export class Heightfield {
     const nx = x / half;
     const nz = z / half;
     const d = Math.hypot(nx, nz);
-    // Island falloff: full land in the middle, seabed at the rim (~coastline ring).
+    // Island falloff: seabed at the rim (~coastline ring, open to the south).
     const island = smoothstep(1.0, 0.6, d);
-    let h = -7 + island * 10;
-    // Rolling hills (multi-octave) + a finer detail octave so slopes aren't glassy.
-    h += island * fbm(x * 0.0016, z * 0.0016, this.seed, 4) * 30;
-    h += island * fbm(x * 0.007 + 7, z * 0.007, this.seed + 31, 2) * 3.2;
-    // North-east rocky ridge (the "rocky hills" biome).
-    const rg = Math.exp(-((x - 390) ** 2 + (z + 440) ** 2) / (2 * 270 ** 2));
-    h += rg * (36 + fbm(x * 0.004 + 9, z * 0.004, this.seed + 5, 3) * 24);
-    // North-west secondary ridge.
-    const rg2 = Math.exp(-((x + 500) ** 2 + (z + 330) ** 2) / (2 * 240 ** 2));
-    h += rg2 * (24 + fbm(x * 0.004 + 3, z * 0.004 + 8, this.seed + 13, 3) * 16);
-    // South-west smaller hills.
-    const hg = Math.exp(-((x + 430) ** 2 + (z - 390) ** 2) / (2 * 310 ** 2));
-    h += hg * fbm(x * 0.003 + 4, z * 0.003, this.seed + 9, 3) * 20;
-    // Village valley: a broad shallow bowl eased toward the plateau height,
-    // with a perfectly flat green right at the spawn so huts sit sensibly.
+
+    // Valley axis meanders slowly north–south; ridges rise E, W and N (3 sides).
+    const centerX = 120 * Math.sin(z * 0.0012);
+    const axisDist = Math.abs(x - centerX);
+    const valleyK = smoothstep(780, 360, axisDist); // 1 on the meadow floor
+    const sideK = smoothstep(360, 720, axisDist); // 1 on the side walls
+    const northK = smoothstep(300, 750, -z); // 1 at the headwall (north)
+
+    // Meadow: gently undulating floor.
+    const meadow = 2 + fbm(x * 0.0018, z * 0.0018, this.seed, 3) * 5.5 + fbm(x * 0.009, z * 0.009, this.seed + 31, 2) * 1.1 - z * 0.008; // tilts down to the south so the stream flows downhill
+    // Mountain masses: broad fbm + rocky detail, steeper toward the peaks.
+    const mount =
+      fbm(x * 0.0011 + 5, z * 0.0011, this.seed + 3, 4) * 125 + fbm(x * 0.005 + 2, z * 0.005, this.seed + 31, 3) * 22;
+
+    let h = -7 + island * 10 + island * 3;
+    h += valleyK * meadow;
+    h += sideK * mount;
+    h += northK * (mount * 0.55 + 60);
+
+    // Named peaks (200–280 m) with rocky breakup, on the three closed sides.
+    const peak = (px: number, pz: number, amp: number, w: number) => {
+      const g = Math.exp(-((x - px) ** 2 + (z - pz) ** 2) / (2 * w ** 2));
+      // Peaks are suppressed over the meadow core so their skirts never flood
+      // the valley floor — but release at the north headwall, where the
+      // valley legitimately ends in a summit.
+      const valleyCore = smoothstep(560, 300, axisDist) * (1 - northK);
+      return g * amp * (0.72 + 0.55 * fbm(x * 0.004 + 9, z * 0.004, this.seed + 7, 3)) * (1 - valleyCore * 0.92);
+    };
+    h += peak(540, -540, 150, 260); // NE
+    h += peak(-580, -460, 140, 250); // NW
+    h += peak(-40, -760, 190, 300); // N headwall summit
+    h += peak(760, 90, 105, 260); // E shoulder
+    h += peak(-780, 150, 100, 260); // W shoulder
+    if (h > 300) h = 300 + (h - 300) * 0.2; // soft cap: tallest summits ~300 m
+
+    // Stream channel carved through the low ground (fades out on high slopes).
+    const sd = distToStream(x, z);
+    if (sd < 9) {
+      const carveFall = 1 - smoothstep(18, 38, h);
+      h -= 1.9 * smoothstep(8.5, 2.5, sd) * carveFall;
+    }
+    // Lake basin in the south meadow.
+    const ld2 = (x - LAKE.x) ** 2 + (z - LAKE.z) ** 2;
+    h -= 3.2 * Math.exp(-ld2 / (2 * 55 ** 2));
+
+    // Village valley + flat green at the spawn (unchanged from before).
     const pd = Math.hypot(x - CONFIG.spawn.x, z - CONFIG.spawn.z);
-    const valleyK = smoothstep(175, 45, pd);
+    const valleyVillageK = smoothstep(175, 45, pd);
     const valleyH = 2.2 + fbm(x * 0.01, z * 0.01, this.seed + 41, 2) * 0.7;
-    h = h + (valleyH - h) * valleyK * 0.85;
+    h = h + (valleyH - h) * valleyVillageK * 0.85;
     const pk = smoothstep(48, 14, pd); // 1 inside 14 m → perfectly flat village green
     h = h + (2.2 - h) * pk;
     return h;
