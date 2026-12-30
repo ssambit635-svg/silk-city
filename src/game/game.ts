@@ -21,7 +21,7 @@ type Car = P2 & {
   mode: 'parked' | 'traffic' | 'police' | 'player' | 'runner' | 'dead'; nav: Nav; wait: number; skip: number; stuck: number; reverse: number;
   roll: number; pitch: number; accel: number; wheelRot: number; hitCd: number; smoke: number;
 };
-type Ped = P2 & { h: Human; yaw: number; block: number; sx: number; sz: number; cw: number; speed: number; panic: number; down: number; vx: number; vz: number; crossing: boolean };
+type Ped = P2 & { h: Human; yaw: number; block: number; sx: number; sz: number; cw: number; speed: number; panic: number; down: number; vx: number; vz: number; crossing: boolean; pause: number };
 type Mission = { kind: 'run' | 'chase' | 'heat' | 'race'; phase: number; x: number; z: number; time: number; timeMax: number; title: string; text: string; car?: Car; pts?: P2[] };
 type Bill = { m: THREE.Group; x: number; y: number; z: number; vx: number; vy: number; vz: number; value: number; life: number };
 
@@ -63,6 +63,8 @@ export class Game {
   private city: City;
   private lib: AssetLibrary | null = null;
   private heroSwapped = false;
+  private enterT = 0;
+  private enterFrom = { x: 0, z: 0 };
   private sound = new Sound();
   private raf = 0;
   private last = 0;
@@ -169,7 +171,7 @@ export class Game {
     for (let k = 0; k < 26; k++) {
       const h = makeHuman(randomOutfit());
       this.scene.add(h.root);
-      this.peds.push({ h, x: 0, z: 0, yaw: 0, block: 0, sx: 1, sz: 1, cw: 1, speed: rand(1.1, 1.7), panic: 0, down: 0, vx: 0, vz: 0, crossing: false });
+      this.peds.push({ h, x: 0, z: 0, yaw: 0, block: 0, sx: 1, sz: 1, cw: 1, speed: rand(1.1, 1.7), panic: 0, down: 0, vx: 0, vz: 0, crossing: false, pause: 0 });
     }
     const beamMat = new THREE.MeshBasicMaterial({ color: '#ffc84f', transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false, fog: false });
     this.beam = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 2.2, 60, 24, 1, true).translate(0, 30, 0), beamMat);
@@ -909,12 +911,18 @@ export class Game {
     c.mode = 'player';
     c.reverse = 0;
     this.car = c;
+    this.enterT = 0.55;
+    this.enterFrom.x = this.pl.x;
+    this.enterFrom.z = this.pl.z;
+    this.hero.setPose?.('enter');
     this.yaw = this.yaw + wrap(c.yaw - this.yaw) * (this.first ? 1 : 0);
     this.lookIdle = 0.8;
     this.sound.door();
   }
   private leaveCar() {
     const c = this.car!;
+    this.enterT = 0;
+    this.hero.setPose?.('normal');
     c.mode = c.hp <= 0 ? 'dead' : 'parked';
     this.car = null;
     let spot: P2 | null = null;
@@ -938,6 +946,7 @@ export class Game {
     if (this.score > this.best) { this.best = this.score; try { localStorage.setItem(BEST_KEY, String(this.best)); } catch { /* storage may be blocked */ } }
   }
   private die(why: string) {
+    this.hero.setPose?.('death');
     this.running = false;
     this.cash = Math.floor(this.cash * 0.85);
     this.pushHud();
@@ -964,7 +973,19 @@ export class Game {
         this.addScore(dt * 15);
       }
       this.sound.engine(Math.abs(r.vf), Math.max(0, iy), slide);
-      this.hero.root.visible = false;
+      if (this.enterT > 0) {
+        /* brief get-in shuffle: bend into the seat instead of teleporting */
+        this.enterT -= dt;
+        const k = 1 - Math.max(0, this.enterT) / 0.55, e = k * k;
+        this.hero.root.visible = !this.first;
+        this.hero.root.position.set(
+          this.enterFrom.x + (c.x - this.enterFrom.x) * e,
+          this.groundY(c.x, c.z) + 0.05,
+          this.enterFrom.z + (c.z - this.enterFrom.z) * e);
+        this.hero.root.rotation.y = c.yaw;
+        this.hero.animate(dt, 0.6, false);
+        if (this.enterT <= 0) this.hero.setPose?.('normal');
+      } else this.hero.root.visible = false;
       if (dead) { this.ev.toast('Your car is wrecked', 'Find another one'); this.leaveCar(); }
       return;
     }
@@ -1042,6 +1063,21 @@ export class Game {
     }
     p.h.body.rotation.x = damp(p.h.body.rotation.x, 0, 8, dt);
     p.panic = Math.max(0, p.panic - dt);
+    if (p.panic > 0) p.pause = 0;
+    if (p.pause > 0) {
+      /* standing around watching the street: breathe, look around, don't march */
+      p.pause -= dt;
+      p.h.root.position.set(p.x, g, p.z);
+      p.h.root.rotation.y = p.yaw;
+      p.h.animate(dt, 0, false);
+      this.bodyVsCars(p, 0, (cc, v) => {
+        if (p.down > 0) return;
+        p.down = 3.2; p.vx = cc.vx * 0.9; p.vz = cc.vz * 0.9;
+        this.puff(p.x, 0.8, p.z, '#ffe7c0', 5, 2, 0.3, 0.4);
+        if (cc === this.car) { this.crime('You hit a pedestrian'); this.sound.crash(0.25 + v / 80); }
+      });
+      return;
+    }
     if (this.car && d < 9 && Math.hypot(this.car.vx, this.car.vz) > 9) p.panic = Math.max(p.panic, 2.5);
     const cx = blockPos(Math.floor(p.block / N)), cz = blockPos(p.block % N);
     const tx = cx + p.sx * 33, tz = cz + p.sz * 33;
@@ -1052,6 +1088,7 @@ export class Game {
     }
     if (Math.hypot(tx - p.x, tz - p.z) < 0.7) {
       p.crossing = false;
+      if (Math.random() < 0.32) p.pause = rand(1.5, 4.5); /* sometimes just stops and watches the street */
       const i = Math.floor(p.block / N), j = p.block % N;
       const ni = i + p.sx, nj = j + p.sz;
       if (Math.random() < 0.4 && this.signal.z === 'r' && ni >= 0 && ni < N) { p.block = ni * N + j; p.sx *= -1; p.crossing = true; }

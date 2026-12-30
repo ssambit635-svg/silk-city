@@ -18,6 +18,7 @@ const lightMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: f
 export type Human = {
   root: THREE.Group; body: THREE.Group; head: THREE.Mesh;
   animate: (dt: number, speed: number, airborne: boolean) => void;
+  setPose?: (p: 'enter' | 'death' | 'normal') => void;
 };
 export type Outfit = { skin: string; hair: string; top: string; trim: string; legs: string; shoes: string };
 const skins = ['#f1bd97', '#c98a62', '#8d5a41', '#e5a882', '#6d4434'];
@@ -66,26 +67,42 @@ export function makeHuman(o: Outfit): Human {
   };
   const L = limb(1), R = limb(-1);
   let phase = Math.random() * 6, amp = 0, idle = Math.random() * 6;
+  let pose: 'enter' | 'death' | 'normal' = 'normal', poseT = 0, lookT = Math.random() * 3, lookYaw = 0, lookCur = 0;
   return {
     root, body, head,
     animate(dt, speed, air) {
-      idle += dt * 1.8;
-      phase += dt * (speed < 3 ? speed * 3.4 : 5 + speed * 1.15);
+      idle += dt;
+      if (pose === 'enter') { poseT += dt / 0.55; if (poseT >= 1) { pose = 'normal'; poseT = 0; } }
+      /* stride rate follows speed — no more slow-motion marching */
+      phase += dt * (speed > 0.2 ? (speed < 3 ? 2 + speed * 2.2 : 7.4 + speed * 0.9) : 0);
       const run = Math.min(1, Math.max(0, (speed - 2.5) / 3));
       amp += ((speed > 0.2 ? 0.5 + run * 0.5 : 0) - amp) * Math.min(1, dt * 10);
       ([[L, 0], [R, Math.PI]] as const).forEach(([l, off]) => {
-        const s = Math.sin(phase + off), c = Math.cos(phase + off);
+        const ph = phase + off;
+        /* shaped waveform: legs swing through faster than they stance, like a real stride */
+        const s = Math.sin(ph) + 0.22 * Math.sin(2 * ph + 0.7), c = Math.cos(ph);
         l.leg.rotation.x = air ? (off ? -0.9 : 0.25) : -s * amp;
         l.shin.rotation.x = air ? 0.9 : Math.max(0, -c) * amp * (0.9 + run * 0.8) + 0.04;
         l.arm.rotation.x = air ? -0.7 : s * amp * 0.9;
-        l.fore.rotation.x = -(0.15 + run * 1.25);
+        l.fore.rotation.x = air ? -0.5 : -(0.18 + run * 0.95 + 0.25 * Math.max(0, Math.sin(ph + Math.PI)));
       });
       body.position.y = Math.abs(Math.cos(phase)) * 0.055 * amp - 0.01;
-      torso.rotation.x = run * 0.16;
+      /* lateral weight shift + torso roll over the stepping leg */
+      body.position.x = Math.sin(phase) * 0.028 * amp + Math.sin(idle * 0.45) * 0.02 * (1 - amp);
+      const enterK = pose === 'enter' ? Math.sin(Math.min(1, poseT) * Math.PI) : 0;
+      torso.rotation.x = run * 0.16 + enterK * 0.45;
       torso.rotation.y = Math.sin(phase) * 0.12 * amp;
-      torso.scale.y = 1 + Math.sin(idle) * 0.008;
-      head.rotation.y = -torso.rotation.y;
+      torso.rotation.z = Math.sin(phase) * 0.05 * amp;
+      body.position.y -= enterK * 0.18;
+      /* breathing so standing people are alive, not statues */
+      torso.scale.y = 1 + Math.sin(idle * 1.9) * (0.008 + 0.01 * (1 - amp));
+      /* head stabilises against torso sway and wanders when idle */
+      lookT -= dt;
+      if (lookT <= 0) { lookT = 2.5 + Math.random() * 3.5; lookYaw = (Math.random() - 0.5) * 0.9; }
+      lookCur += (lookYaw - lookCur) * Math.min(1, dt * 2.5);
+      head.rotation.y = -torso.rotation.y + lookCur * (speed < 0.4 ? 1 : 0.25);
     },
+    setPose(p) { pose = p; poseT = 0; },
   };
 }
 
@@ -135,7 +152,7 @@ export function makeCar(kind: CarKind, color: string): CarModel {
   const bx = (x: number, y: number, z: number, w: number, h: number, d: number, c: string) => paint(new THREE.BoxGeometry(w, h, d).translate(x, y, z), c);
   const trim = '#3a3148';
   const parts = [
-    paint(lower, color), bx(0, 0.4, 2.28, 1.7, 0.2, 0.12, trim), bx(0, 0.42, -2.3, 1.7, 0.22, 0.12, trim), bx(0, 0.6, 2.26, 0.8, 0.13, 0.08, trim),
+    paint(lower, color), bx(0, 0.4, 2.28, 1.7, 0.2, 0.12, trim), bx(0, 0.42, -2.3, 1.7, 0.22, 0.12, trim), bx(0, 0.5, 2.27, 0.66, 0.09, 0.08, color) /* body-colour grille low under the lamps — the dark bar at lens height read as a black line from the headlights */,
     bx(0.94, 0.38, 0, 0.06, 0.12, 1.7, trim), bx(-0.94, 0.38, 0, 0.06, 0.12, 1.7, trim),
     bx(1.02, belt + 0.1, 0.75, 0.2, 0.15, 0.12, color), bx(-1.02, belt + 0.1, 0.75, 0.2, 0.15, 0.12, color),
     bx(0.94, belt - 0.14, -0.35, 0.05, 0.05, 0.2, trim), bx(-0.94, belt - 0.14, -0.35, 0.05, 0.05, 0.2, trim),
@@ -176,9 +193,9 @@ export function makeCar(kind: CarKind, color: string): CarModel {
   const topMesh = new THREE.Mesh(merge(top), plainMat);
   topMesh.castShadow = true;
   const driver = new THREE.Mesh(merge([
-    paint(new THREE.CapsuleGeometry(0.2, 0.25, 4, 8).translate(0.4, belt - 0.02, -0.2), any(cloth)),
-    paint(new THREE.SphereGeometry(0.13, 10, 8).translate(0.4, belt + (sport ? 0.24 : 0.34), -0.16), any(skins)),
-    paint(new THREE.SphereGeometry(0.135, 10, 8).translate(0.4, belt + (sport ? 0.28 : 0.38), -0.19), '#33253a'),
+    paint(new THREE.CapsuleGeometry(0.23, 0.28, 4, 8).translate(0.4, belt - 0.01, -0.2), any(cloth)),
+    paint(new THREE.SphereGeometry(0.15, 10, 8).translate(0.4, belt + (sport ? 0.24 : 0.33), -0.16), any(skins)),
+    paint(new THREE.SphereGeometry(0.155, 10, 8).translate(0.4, belt + (sport ? 0.25 : 0.36), -0.19), '#33253a'),
   ]), plainMat);
   cabin.add(topMesh, glass, driver);
 

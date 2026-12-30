@@ -4,6 +4,7 @@ import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { USDLoader } from 'three/examples/jsm/loaders/USDLoader.js';
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { toon } from './city';
 import type { CarKind, CarModel, Human } from './models';
 
@@ -223,8 +224,20 @@ function prepare(scene: THREE.Object3D, target: number, byHeight: boolean, kind:
   if (box.isEmpty()) box.setFromObject(orient);
   orient.remove(scene);
   const size = box.getSize(new THREE.Vector3());
-  const denom = byHeight ? size.y : Math.max(size.x, size.z);
-  const scale = denom > 0 ? target / denom : 1;
+  let scale = 1;
+  if (byHeight) {
+    scale = size.y > 0 ? target / size.y : 1;
+  } else {
+    /* Normalise by BOTH length and width: some models (prerelease) are slim
+       and low, so length-only scaling made them look toy-sized next to the
+       chunkier cars. The geometric mean of the length/width targets keeps
+       every car presentable while staying close to its true proportions. */
+    const L = Math.max(size.x, size.z), W = Math.min(size.x, size.z);
+    if (L > 0 && W > 0) {
+      const byLen = target / L;
+      scale = THREE.MathUtils.clamp(Math.sqrt(byLen * ((target * 0.43) / W)), byLen * 0.85, byLen * 1.3);
+    }
+  }
   const c = box.getCenter(new THREE.Vector3());
   const offset = new THREE.Vector3(-c.x, -box.min.y, -c.z);
   const paintOriginals: THREE.Material[] = [];
@@ -265,6 +278,23 @@ function normalize(model: THREE.Object3D, prep: Prep): Norm {
   chassis.add(orient);
   outer.add(chassis);
   return { outer, chassis, model };
+}
+
+/** Hide the wide, thin, near-black strip some models carry across the front
+ *  bumper at headlight height (reads as a black line under the lamps). */
+function hideFrontStrip(outer: THREE.Object3D, model: THREE.Object3D) {
+  outer.updateMatrixWorld(true);
+  model.traverse((o) => {
+    if (!(o instanceof THREE.Mesh) || !o.visible) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material as THREE.Material];
+    const dark = mats.some((mm) => { const c = (mm as THREE.MeshBasicMaterial).color; return !!c && (c.r + c.g + c.b) / 3 < 0.22; });
+    if (!dark) return;
+    const b = new THREE.Box3().setFromObject(o, false);
+    if (b.isEmpty()) return;
+    const s = b.getSize(new THREE.Vector3());
+    const lc = outer.worldToLocal(b.getCenter(new THREE.Vector3()));
+    if (s.x > 1.0 && s.y < 0.09 && s.z < 0.7 && lc.y > 0.25 && lc.y < 0.85 && lc.z > 1.55) o.visible = false;
+  });
 }
 
 type WheelRig = { obj: THREE.Object3D; q0: THREE.Quaternion; axle: THREE.Vector3; steerAxis: THREE.Vector3; front: boolean };
@@ -420,11 +450,12 @@ export function carFromTemplate(tpl: CarTemplate, kind: CarKind, paint: string):
   stripCameras(model);
   hideIgnored(model);
   const converted = toonify(model);
-  const target = kind === 'kei' ? 3.7 : 4.5;
+  const target = kind === 'kei' ? 3.85 : 4.5;
   const prep = prepare(tpl.scene, target, false, 'car', tpl.forward);
   const paintMats = prep.paintOriginals.map((o) => converted.get(o)).filter((x): x is THREE.MeshToonMaterial => x instanceof THREE.MeshToonMaterial);
   const { outer, chassis } = normalize(model, prep);
   hideStray(outer, model);
+  hideFrontStrip(outer, model);
   const rigs = rigWheels(outer, model, prep.size.clone().multiplyScalar(prep.scale * 0.5));
   const qs = new THREE.Quaternion();
   const qSteer = new THREE.Quaternion();
@@ -477,7 +508,11 @@ export function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Hu
   const idle = pick('idle', 'tpose', 'tp') ?? [...actions.values()][0] ?? null;
   const walk = pick('walk') ?? idle;
   const run = pick('run') ?? walk;
+  const enterClip = pick('enter', 'enter_car', 'enter-car', 'getin', 'sit');
+  const deathClip = pick('death', 'die', 'dead', 'fall');
   let current: THREE.AnimationAction | null = null;
+  let pose: 'normal' | 'enter' | 'death' = 'normal';
+  let poseT = 0, breathT = Math.random() * 6, bobPhase = Math.random() * 6, breathAmp = 0, bobY = 0;
   /* procedural limb-swing fallback for models shipped without clips */
   const bone = (...res: RegExp[]) => {
     for (const re of res) { const n = findNode(model, (x) => re.test(x)); if (n) return n; }
@@ -487,17 +522,21 @@ export function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Hu
   const legR = bone(/rightupleg|upleg_r|upper_leg\.r|upperleg_r|thigh_r|thigh\.r|right.*thigh|thigh.*right|r_?thigh/i, /leg_r|right_?leg|r_?calf/i);
   const armL = bone(/leftarm|upper_arm\.l|upperarm_l|arm_l|l_?upperarm/i, /left_?arm/i);
   const armR = bone(/rightarm|upper_arm\.r|upperarm_r|arm_r|r_?upperarm/i, /right_?arm/i);
+  const spineB = bone(/spine2|chest|spine1/i, /spine/i);
+  const headB = bone(/head1|head/i);
   const baseQ = new Map<THREE.Object3D, THREE.Quaternion>();
   [legL, legR, armL, armR].forEach((b) => { if (b) baseQ.set(b, b.quaternion.clone()); });
   const tmpQ = new THREE.Quaternion();
   const XAXIS = new THREE.Vector3(1, 0, 0);
+  const YAXIS = new THREE.Vector3(0, 1, 0);
   let phase = Math.random() * 6;
   return {
     root: outer, body: chassis, head: new THREE.Mesh(),
     animate(dt, speed, air) {
+      if (pose !== 'normal') { poseT += dt / 0.55; if (pose === 'enter' && poseT >= 1) { pose = 'normal'; poseT = 0; } }
       if (actions.size) {
         /* walk clip below ~5 m/s, run clip above: sprinting must look different from walking */
-        const want = air || speed > 5 ? run : speed > 0.3 ? walk : idle;
+        const want = pose === 'enter' && enterClip ? enterClip : pose === 'death' && deathClip ? deathClip : air || speed > 5 ? run : speed > 0.3 ? walk : idle;
         if (want && want !== current) {
           want.reset().fadeIn(0.18).play();
           current?.fadeOut(0.18);
@@ -506,6 +545,19 @@ export function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Hu
         if (walk && walk !== run) walk.timeScale = THREE.MathUtils.clamp(speed / 2.4, 0.55, 1.5);
         if (run && run !== walk) run.timeScale = THREE.MathUtils.clamp(speed / 5.2, 0.7, 1.6);
         mixer.update(dt);
+        /* breathing + head wander + walk bob overlays: the clips are
+           rotation-only, so without these people glide at constant height
+           with statue-still chests. Scale/yaw/posture polishes go on top. */
+        breathT += dt;
+        breathAmp = THREE.MathUtils.damp(breathAmp, want === idle && !air ? 1 : 0, 4, dt);
+        if (spineB) spineB.scale.setScalar(1 + Math.sin(breathT * 1.9) * 0.022 * breathAmp);
+        if (headB && breathAmp > 0.02) {
+          tmpQ.setFromAxisAngle(YAXIS, (Math.sin(breathT * 0.37) * 0.6 + Math.sin(breathT * 1.13 + 1.7) * 0.4) * 0.3 * breathAmp);
+          headB.quaternion.multiply(tmpQ);
+        }
+        bobPhase += dt * (3.2 + speed * 1.9);
+        bobY = THREE.MathUtils.damp(bobY, air ? 0 : Math.abs(Math.sin(bobPhase)) * 0.032 * THREE.MathUtils.clamp(speed / 3, 0, 1), 14, dt);
+        chassis.position.y = bobY - (pose === 'enter' && !enterClip ? Math.sin(Math.min(1, poseT) * Math.PI) * 0.3 : 0);
       } else {
         phase += dt * (speed > 0.3 ? 4 + speed * 1.6 : 0);
         const amp = Math.min(0.85, speed * 0.16) * (air ? 0.5 : 1);
@@ -518,8 +570,14 @@ export function characterFromTemplate(tpl: CharTemplate, tint?: THREE.Color): Hu
         swing(legR, Math.sin(phase + Math.PI) * amp);
         swing(armL, Math.sin(phase + Math.PI) * amp * 0.7);
         swing(armR, Math.sin(phase) * amp * 0.7);
+        breathT += dt;
+        if (spineB) spineB.scale.setScalar(1 + Math.sin(breathT * 1.9) * 0.022 * (speed < 0.3 ? 1 : 0.3));
+        bobPhase += dt * (3.2 + speed * 1.9);
+        bobY = THREE.MathUtils.damp(bobY, air ? 0 : Math.abs(Math.sin(bobPhase)) * 0.032 * THREE.MathUtils.clamp(speed / 3, 0, 1), 14, dt);
+        chassis.position.y = bobY - (pose === 'enter' ? Math.sin(Math.min(1, poseT) * Math.PI) * 0.3 : 0);
       }
     },
+    setPose(p) { pose = p; poseT = 0; },
   };
 }
 
@@ -538,6 +596,7 @@ export class AssetLibrary {
   static async load(m: Manifest, hooks: LoadHooks = {}): Promise<AssetLibrary> {
     const lib = new AssetLibrary();
     const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder); /* models ship meshopt-compressed */
     const grabOnce = async (file: string) => {
       const url = BASE + file;
       try {
