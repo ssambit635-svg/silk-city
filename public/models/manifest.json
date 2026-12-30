@@ -1,8 +1,14 @@
 {
   "hero": "goku.glb",
-  "characters": ["goku.glb", "gojo.glb"],
+  "characters": [
+    "goku.glb",
+    "gojo.glb"
+  ],
   "cars": {
-    "sport": "corvette/zr1.glb",
+    "sport": {
+      "f": "corvette/zr1.glb",
+      "forward": "-x"
+    },
     "sedan": "corvette/stingray.glb",
     "suv": "corvette/prerelease.glb",
     "taxi": "corvette/stingray.glb",

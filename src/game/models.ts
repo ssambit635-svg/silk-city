@@ -12,7 +12,7 @@ function outlineMat(width: number) {
 }
 const inkThin = outlineMat(0.014), inkCar = outlineMat(0.025);
 const glassMat = toon({ color: '#5d86a0', transparent: true, opacity: 0.62, emissive: '#5b3b55', emissiveIntensity: 0.35 });
-const lightMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+const lightMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
 
 /* ============================ PEOPLE ============================ */
 export type Human = {
@@ -97,10 +97,20 @@ export type CarModel = {
   setPaint: (c: string) => void;
   spinWheels?: (rot: number, steer: number) => void;
 };
-const tyre = merge([
-  paint(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 18).rotateZ(Math.PI / 2), '#2b2536'),
-  paint(new THREE.CylinderGeometry(0.22, 0.22, 0.275, 10).rotateZ(Math.PI / 2), '#e8d9c6'),
-  ...[0, 1, 2].map((k) => paint(new THREE.BoxGeometry(0.285, 0.4, 0.06).rotateX((k * Math.PI) / 3), '#8d8292')),
+/* Tyre and rim are SEPARATE meshes: the old single merged geometry buried
+   its spokes inside a solid rim disc, so a spinning wheel looked perfectly
+   still. The rim (hub + lip rings + 5 spokes + a red marker on both faces)
+   is wider than the tyre sidewall, so its rotation is clearly visible. */
+const tyreGeo = merge([
+  paint(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 20).rotateZ(Math.PI / 2), '#2b2536'),
+]);
+const rimGeo = merge([
+  paint(new THREE.CylinderGeometry(0.09, 0.09, 0.31, 12).rotateZ(Math.PI / 2), '#ded5c4'),
+  paint(new THREE.TorusGeometry(0.205, 0.03, 8, 24).rotateY(Math.PI / 2).translate(0.14, 0, 0), '#e8d9c6'),
+  paint(new THREE.TorusGeometry(0.205, 0.03, 8, 24).rotateY(Math.PI / 2).translate(-0.14, 0, 0), '#e8d9c6'),
+  ...[0, 1, 2, 3, 4].map((k) => paint(new THREE.BoxGeometry(0.31, 0.35, 0.075).rotateX((k * Math.PI * 2) / 5), '#d9d0be')),
+  paint(new THREE.BoxGeometry(0.05, 0.09, 0.09).translate(0.16, 0.21, 0), '#e8544a'),
+  paint(new THREE.BoxGeometry(0.05, 0.09, 0.09).translate(-0.16, 0.21, 0), '#e8544a'),
 ]);
 const extrude = (pts: [number, number][], width: number, bevel: number, arches = false) => {
   const s = new THREE.Shape();
@@ -131,7 +141,7 @@ export function makeCar(kind: CarKind, color: string): CarModel {
     bx(0.94, belt - 0.14, -0.35, 0.05, 0.05, 0.2, trim), bx(-0.94, belt - 0.14, -0.35, 0.05, 0.05, 0.2, trim),
   ];
   if (sport) parts.push(bx(0, 1.1, -2.05, 1.7, 0.06, 0.36, color), bx(0.6, 0.95, -2.05, 0.08, 0.3, 0.2, trim), bx(-0.6, 0.95, -2.05, 0.08, 0.3, 0.2, trim), bx(0.28, belt - 0.035, 1.5, 0.2, 0.05, 1.1, '#fff0d8'), bx(-0.28, belt - 0.035, 1.5, 0.2, 0.05, 1.1, '#fff0d8'));
-  if (kind === 'police') parts.push(bx(0.945, 0.68, 0, 0.04, 0.3, 2.5, '#fff0d8'), bx(-0.945, 0.68, 0, 0.04, 0.3, 2.5, '#fff0d8'), bx(0, 0.6, 2.42, 1.2, 0.5, 0.1, trim));
+  if (kind === 'police') parts.push(bx(0.945, 0.68, 0, 0.04, 0.3, 2.5, '#fff0d8'), bx(-0.945, 0.68, 0, 0.04, 0.3, 2.5, '#fff0d8'), bx(0, 0.4, 2.4, 1.16, 0.3, 0.08, trim) /* push bar lowered below the lenses: at y0.6/z2.42 it sat directly in front of the headlights like a black plate */);
   if (kind === 'taxi') for (let k = 0; k < 10; k++) for (const s of [-1, 1]) parts.push(bx(s * 0.945, 0.72 + (k % 2) * 0.09, -1 + k * 0.22, 0.03, 0.09, 0.22, INK));
   const shell = new THREE.Mesh(merge(parts), plainMat);
   shell.castShadow = shell.receiveShadow = true;
@@ -172,10 +182,15 @@ export function makeCar(kind: CarKind, color: string): CarModel {
   ]), plainMat);
   cabin.add(topMesh, glass, driver);
 
-  // lights
-  chassis.add(new THREE.Mesh(merge([bx(0.68, 0.64, 2.22, 0.36, 0.13, 0.12, '#fff2c4'), bx(-0.68, 0.64, 2.22, 0.36, 0.13, 0.12, '#fff2c4')]), lightMat));
+  // lights — lenses sit PROUD of the shell: the extruded body bevel reaches
+  // z~2.31 at the nose (plus the ink outline on top), so the old lens front
+  // face at z=2.28 was buried under the bodywork and a dark sliver of shell /
+  // bumper cut across it like a black beam. Lens front face now at z=2.37.
+  const lens = new THREE.Mesh(merge([bx(0.68, 0.66, 2.31, 0.37, 0.13, 0.12, '#fff2c4'), bx(-0.68, 0.66, 2.31, 0.37, 0.13, 0.12, '#fff2c4')]), lightMat);
+  lens.castShadow = lens.receiveShadow = false;
+  chassis.add(lens);
   const tail = new THREE.MeshBasicMaterial({ color: '#a32a38' });
-  chassis.add(new THREE.Mesh(merge([bx(0.68, 0.72, -2.24, 0.4, 0.12, 0.1, '#fff'), bx(-0.68, 0.72, -2.24, 0.4, 0.12, 0.1, '#fff')]), tail));
+  chassis.add(new THREE.Mesh(merge([bx(0.68, 0.72, -2.3, 0.4, 0.12, 0.12, '#fff'), bx(-0.68, 0.72, -2.3, 0.4, 0.12, 0.12, '#fff')]), tail));
   let bar: THREE.MeshBasicMaterial[] | undefined;
   if (kind === 'police') {
     bar = [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial()];
@@ -200,18 +215,33 @@ export function makeCar(kind: CarKind, color: string): CarModel {
   interior.add(inside, wheelRim);
   interior.visible = false;
 
+  const wheelTyres: THREE.Mesh[] = [], wheelRims: THREE.Mesh[] = [];
   const wheels = ([[0.84, 1.35], [-0.84, 1.35], [0.84, -1.35], [-0.84, -1.35]] as const).map(([x, z]) => {
     const g = new THREE.Group();
+    g.rotation.order = 'YXZ'; /* steer yaw stays outside the spin axis */
     g.position.set(x, 0.36, z);
-    const m = new THREE.Mesh(tyre, plainMat);
-    m.castShadow = true;
-    g.add(m);
+    const tm = new THREE.Mesh(tyreGeo, plainMat);
+    tm.castShadow = true;
+    const rm = new THREE.Mesh(rimGeo, plainMat);
+    g.add(tm, rm);
+    wheelTyres.push(tm);
+    wheelRims.push(rm);
     root.add(g);
     return g;
   });
+  /* Spin tyre + rim about the axle (group X); front groups steer. rot > 0
+     rolls forward, rot < 0 rolls backward — the same wheelRot game.ts feeds
+     every car, so rim spin always matches the direction of travel. */
+  const spinWheels = (rot: number, steer: number) => {
+    wheels.forEach((w, k) => {
+      w.rotation.y = k < 2 ? steer * 0.5 : 0;
+      wheelTyres[k].rotation.x = rot;
+      wheelRims[k].rotation.x = rot;
+    });
+  };
   root.userData.eye = eye;
   if (kei) root.scale.setScalar(0.9);
-  return { root, chassis, wheels, driver, cabin, interior, wheelRim, tail, bar, ink, setPaint };
+  return { root, chassis, wheels, driver, cabin, interior, wheelRim, tail, bar, ink, setPaint, spinWheels };
 }
 
 /** Big stylised sword carried on the hero's back (reference-pic style). */

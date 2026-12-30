@@ -202,7 +202,7 @@ function forwardYaw(cfg?: string): number | null {
 }
 
 type Norm = { outer: THREE.Group; chassis: THREE.Group; model: THREE.Object3D };
-type Prep = { facing: number | null; scale: number; offset: THREE.Vector3; paintOriginals: THREE.Material[] };
+type Prep = { facing: number | null; scale: number; offset: THREE.Vector3; paintOriginals: THREE.Material[]; size: THREE.Vector3 };
 const prepCache = new WeakMap<THREE.Object3D, Map<number, Prep>>();
 /**
  * Measure a template ONCE (facing, scale, ground offset, paint materials)
@@ -244,7 +244,7 @@ function prepare(scene: THREE.Object3D, target: number, byHeight: boolean, kind:
     }
   });
   if (!paintOriginals.length && best) paintOriginals.push(best);
-  const prep: Prep = { facing, scale, offset, paintOriginals };
+  const prep: Prep = { facing, scale, offset, paintOriginals, size };
   byTarget.set(target, prep);
   return prep;
 }
@@ -268,31 +268,150 @@ function normalize(model: THREE.Object3D, prep: Prep): Norm {
 }
 
 type WheelRig = { obj: THREE.Object3D; q0: THREE.Quaternion; axle: THREE.Vector3; steerAxis: THREE.Vector3; front: boolean };
-/** Find wheel groups (outermost wheel/tire nodes) and precompute spin/steer axes. */
-function rigWheels(outer: THREE.Object3D, model: THREE.Object3D): WheelRig[] {
+
+/** Hide meshes that sit far outside the main body (e.g. a spare wheel assembly
+ *  parked ~15 m away in the ZR1 export) so they don't float in the world. */
+function hideStray(outer: THREE.Object3D, model: THREE.Object3D) {
+  outer.updateMatrixWorld(true);
+  const boxes = new Map<THREE.Mesh, THREE.Box3>();
+  model.traverse((o) => {
+    if (o instanceof THREE.Mesh && !IGNORE_RE.test(o.name || '') && !(o as THREE.SkinnedMesh).isSkinnedMesh) {
+      const b = new THREE.Box3().setFromObject(o, false);
+      if (!b.isEmpty()) boxes.set(o, b);
+    }
+  });
+  let main: THREE.Box3 | null = null, mv = -1;
+  for (const b of boxes.values()) {
+    const s = b.getSize(new THREE.Vector3());
+    const v = s.x * s.y * s.z;
+    if (v > mv) { mv = v; main = b; }
+  }
+  if (!main || boxes.size < 20) return;
+  const c = main.getCenter(new THREE.Vector3());
+  const s = main.getSize(new THREE.Vector3());
+  const core = new THREE.Box3(
+    new THREE.Vector3(c.x - s.x * 1.35 - 0.5, c.y - s.y * 1.35 - 0.5, c.z - s.z * 1.35 - 0.5),
+    new THREE.Vector3(c.x + s.x * 1.35 + 0.5, c.y + s.y * 1.35 + 0.5, c.z + s.z * 1.35 + 0.5),
+  );
+  boxes.forEach((b, o) => { if (!core.containsPoint(b.getCenter(new THREE.Vector3()))) o.visible = false; });
+}
+
+/**
+ * Find wheel assemblies and precompute spin/steer axes.
+ * 1) Named wheel/tire nodes. If a node's geometry is baked far from its
+ *    origin (prerelease Corvette: wheel node at 0,0,0, verts ~1.6 m away)
+ *    spinning the node would orbit the wheel around the car — so wrap it in
+ *    a fresh pivot placed exactly at the geometry centre and spin that.
+ * 2) If fewer than 4 named wheels exist (ZR1: every part has a generic
+ *    name), auto-detect the four corner clusters by shape/position, pivot
+ *    each cluster at its centre, and spin those.
+ * Positive rot about the outer +X axle rolls the car toward +Z (forward),
+ * so rim spin always matches travel direction, forward and reverse alike.
+ */
+function rigWheels(outer: THREE.Object3D, model: THREE.Object3D, half: THREE.Vector3): WheelRig[] {
   outer.updateMatrixWorld(true);
   const wrapperQ = outer.getWorldQuaternion(new THREE.Quaternion());
   const rigs: WheelRig[] = [];
+  const addRig = (obj: THREE.Object3D, front: boolean) => {
+    const pq = obj.parent ? obj.parent.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion();
+    const inv = pq.clone().invert();
+    const axle = new THREE.Vector3(1, 0, 0).applyQuaternion(wrapperQ).applyQuaternion(inv);
+    const steerAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(wrapperQ).applyQuaternion(inv);
+    rigs.push({ obj, q0: obj.quaternion.clone(), axle, steerAxis, front });
+  };
+  /** Pivot (identity rotation in outer space) centred on centreWorld; callers rehome meshes under it with attach(). */
+  const pivotAt = (parent: THREE.Object3D, name: string, centreWorld: THREE.Vector3) => {
+    const pivot = new THREE.Group();
+    pivot.name = name;
+    parent.add(pivot);
+    parent.updateWorldMatrix(true, false);
+    pivot.position.copy(parent.worldToLocal(centreWorld.clone()));
+    pivot.quaternion.copy(parent.getWorldQuaternion(new THREE.Quaternion()).invert());
+    outer.updateMatrixWorld(true);
+    return pivot;
+  };
   const visit = (o: THREE.Object3D, insideWheel: boolean) => {
     const name = (o.name || '').toLowerCase();
     const isWheel = !insideWheel && /wheel|tire|tyre/.test(name) && !/steering/.test(name);
     if (isWheel) {
-      const pq = o.parent ? o.parent.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion();
-      const inv = pq.invert();
-      const axle = new THREE.Vector3(1, 0, 0).applyQuaternion(wrapperQ).applyQuaternion(inv);
-      const steerAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(wrapperQ).applyQuaternion(inv);
-      const wp = o.getWorldPosition(new THREE.Vector3());
-      const lp = outer.worldToLocal(wp.clone());
-      /* wheel geometry baked far from the node origin would orbit the car when spun — leave static */
       const bc = new THREE.Box3().setFromObject(o, false).getCenter(new THREE.Vector3());
-      const lc = outer.worldToLocal(bc);
-      if (lp.distanceTo(lc) > 0.45) return;
-      rigs.push({ obj: o, q0: o.quaternion.clone(), axle, steerAxis, front: lp.z > 0 });
+      const lc = outer.worldToLocal(bc.clone());
+      const lp = outer.worldToLocal(o.getWorldPosition(new THREE.Vector3()));
+      const dist = lp.distanceTo(lc);
+      if (dist > 0.04) {
+        /* geometry baked away from the node origin: spin a pivot at the
+           geometry centre instead of orbiting the mesh around the car */
+        if (dist > 3.2 || !o.parent) return;
+        const pivot = pivotAt(o.parent, (o.name || 'wheel') + '_spinPivot', bc);
+        pivot.attach(o);
+        outer.updateMatrixWorld(true);
+        addRig(pivot, lc.z > 0);
+      } else {
+        addRig(o, lc.z > 0);
+      }
       return;
     }
-    o.children.forEach((c) => visit(c, insideWheel || isWheel));
+    [...o.children].forEach((c) => visit(c, insideWheel || isWheel));
   };
   visit(model, false);
+
+  if (rigs.length < 4) {
+    /* auto-detect corner wheel clusters (unlabelled meshes like the ZR1's) */
+    outer.updateMatrixWorld(true);
+    const inRig = (o: THREE.Object3D) => {
+      let p: THREE.Object3D | null = o;
+      while (p) { if (rigs.some((r) => r.obj === p)) return true; p = p.parent; }
+      return false;
+    };
+    type Cand = { o: THREE.Object3D; c: THREE.Vector3; v: number };
+    const cands: Cand[] = [];
+    /* length axis: Z after facing normalisation, but X if facing stayed unknown */
+    const alongX = half.x > half.z;
+    const hL = alongX ? half.x : half.z, hW = alongX ? half.z : half.x;
+    const walk = (o: THREE.Object3D, vis: boolean) => {
+      const v = vis && o.visible;
+      if (o instanceof THREE.Mesh && v && !IGNORE_RE.test(o.name || '') && !(o as THREE.SkinnedMesh).isSkinnedMesh && !inRig(o)) {
+        const b = new THREE.Box3().setFromObject(o, false);
+        if (!b.isEmpty()) {
+          const c = b.getCenter(new THREE.Vector3());
+          const s = b.getSize(new THREE.Vector3());
+          const cL = alongX ? c.x : c.z, cW = alongX ? c.z : c.x;
+          const sL = alongX ? s.x : s.z, sW = alongX ? s.z : s.x;
+          const disc = s.y > 0.28 && s.y < 1.1 && sL > 0.28 && sL < 1.1 && sW > 0.05 && sW < 0.65 && sW < s.y * 0.95;
+          const low = c.y > 0.05 && c.y < 0.68 && Math.abs(c.y - s.y / 2) < 0.24;
+          const nearSide = Math.abs(cW) > hW * 0.45 && Math.abs(cW) < hW * 1.05;
+          const nearEnd = Math.abs(cL) > hL * 0.38 && Math.abs(cL) < hL * 1.02;
+          if (disc && low && nearSide && nearEnd) cands.push({ o, c, v: s.x * s.y * s.z });
+        }
+      }
+      o.children.forEach((ch) => walk(ch, v));
+    };
+    walk(model, true);
+    const clusters: { items: Cand[]; c: THREE.Vector3 }[] = [];
+    cands.sort((a, b) => b.v - a.v);
+    for (const cd of cands) {
+      let cl = clusters.find((x) => x.c.distanceTo(cd.c) < 0.42);
+      if (!cl) { cl = { items: [], c: cd.c.clone() }; clusters.push(cl); }
+      cl.items.push(cd);
+      cl.c.set(0, 0, 0);
+      cl.items.forEach((i) => cl.c.add(i.c));
+      cl.c.multiplyScalar(1 / cl.items.length);
+    }
+    const vol = (cl: { items: Cand[] }) => cl.items.reduce((a, i) => a + i.v, 0);
+    const good = clusters.filter((cl) => cl.items.length >= 2).sort((a, b) => b.items.length - a.items.length || vol(b) - vol(a));
+    const quadrants = new Set<string>();
+    for (const cl of good) {
+      if (rigs.length >= 4) break;
+      const cL = alongX ? cl.c.x : cl.c.z, cW = alongX ? cl.c.z : cl.c.x;
+      const q = `${cW > 0 ? 'R' : 'L'}${cL > 0 ? 'F' : 'B'}`;
+      if (quadrants.has(q)) continue;
+      quadrants.add(q);
+      const pivot = pivotAt(model, 'wheelPivot_auto', outer.localToWorld(cl.c.clone()));
+      for (const it of cl.items) if (it.o.parent) pivot.attach(it.o);
+      outer.updateMatrixWorld(true);
+      addRig(pivot, cL > 0);
+    }
+  }
   return rigs;
 }
 
@@ -305,7 +424,8 @@ export function carFromTemplate(tpl: CarTemplate, kind: CarKind, paint: string):
   const prep = prepare(tpl.scene, target, false, 'car', tpl.forward);
   const paintMats = prep.paintOriginals.map((o) => converted.get(o)).filter((x): x is THREE.MeshToonMaterial => x instanceof THREE.MeshToonMaterial);
   const { outer, chassis } = normalize(model, prep);
-  const rigs = rigWheels(outer, model);
+  hideStray(outer, model);
+  const rigs = rigWheels(outer, model, prep.size.clone().multiplyScalar(prep.scale * 0.5));
   const qs = new THREE.Quaternion();
   const qSteer = new THREE.Quaternion();
   outer.userData.eye = 1.15;
