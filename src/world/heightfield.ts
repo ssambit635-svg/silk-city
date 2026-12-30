@@ -45,9 +45,58 @@ function fbm(x: number, z: number, seed: number, octaves: number): number {
   return sum / norm; // 0..1
 }
 
+/** High-frequency patch noise (0..1) for ground colour detail:
+ *  dry-earth patches, moss variation. ~20 m features. */
+export function detailNoise(x: number, z: number): number {
+  return fbm(x * 0.045 + 3.1, z * 0.045, 9021, 2);
+}
+
+/** Meadow stream: from the north headwall, winding through the valley
+ *  floor to the south lake. Terrain is carved along it; a water ribbon
+ *  follows the same points (see terrain.ts). */
+export const STREAM_POINTS: [number, number][] = [
+  [-30, -620],
+  [40, -480],
+  [-20, -320],
+  [30, -160],
+  [-10, -40],
+  [15, 90],
+  [0, 210],
+  [-15, 330],
+  [5, 470],
+  [0, 505], // the lake
+  [10, 900], // --- beyond the old island edge: the valley continues south ---
+  [-10, 1300],
+  [15, 1700],
+  [0, 2050],
+];
+
+/** South-meadow lake centre (metres). */
+export const LAKE = { x: 0, z: 505, r: 52 };
+
+export function distToStream(x: number, z: number): number {
+  let best = Infinity;
+  for (let i = 0; i < STREAM_POINTS.length - 1; i++) {
+    const [ax, az] = STREAM_POINTS[i];
+    const [bx, bz] = STREAM_POINTS[i + 1];
+    const abx = bx - ax;
+    const abz = bz - az;
+    const len2 = abx * abx + abz * abz;
+    let tt = len2 > 0 ? ((x - ax) * abx + (z - az) * abz) / len2 : 0;
+    tt = Math.max(0, Math.min(1, tt));
+    const cx = ax + abx * tt;
+    const cz = az + abz * tt;
+    const d = Math.hypot(x - cx, z - cz);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
 export class Heightfield {
-  readonly size = CONFIG.world.size;
-  private readonly n = CONFIG.world.segments + 1; // grid resolution
+  readonly size = CONFIG.world.size; // central valley square (legacy terrain mesh extent)
+  /** Baked grid covers the expanded world: 4096 m across at the same 8 m step. */
+  readonly gridHalf = 2048;
+  private readonly n = 513; // (4096 / 8) + 1 — central points land on the same values as before
   private grid: Float32Array;
   private moistureGrid: Float32Array;
   private readonly seed = CONFIG.world.seed;
@@ -55,15 +104,51 @@ export class Heightfield {
   constructor() {
     this.grid = new Float32Array(this.n * this.n);
     this.moistureGrid = new Float32Array(this.n * this.n);
-    const half = this.size / 2;
+    const half = this.gridHalf;
     for (let j = 0; j < this.n; j++) {
       for (let i = 0; i < this.n; i++) {
-        const x = -half + (i / (this.n - 1)) * this.size;
-        const z = -half + (j / (this.n - 1)) * this.size;
-        this.grid[j * this.n + i] = this.analyticHeight(x, z);
-        this.moistureGrid[j * this.n + i] = fbm(x * 0.0013 + 31, z * 0.0013, this.seed + 21, 3);
+        const x = -half + (i / (this.n - 1)) * half * 2;
+        const z = -half + (j / (this.n - 1)) * half * 2;
+        this.grid[j * this.n + i] = this.extendedHeight(x, z);
+        this.moistureGrid[j * this.n + i] = this.analyticMoisture(x, z);
       }
     }
+  }
+
+  private analyticMoisture(x: number, z: number): number {
+    const axisM = Math.abs(x - 120 * Math.sin(z * 0.0012));
+    return Math.min(
+      1,
+      fbm(x * 0.0013 + 31, z * 0.0013, this.seed + 21, 3) + smoothstep(780, 360, axisM) * 0.3,
+    );
+  }
+
+  /**
+   * Height anywhere in the expanded world. Inside the old island this is the
+   * original analytic valley (unchanged); south of the lake the meadow
+   * corridor continues instead of falling into the sea, so the player can
+   * walk ~2 km south. East/west/north the ridge masses simply continue.
+   */
+  private extendedHeight(x: number, z: number): number {
+    let h = this.analyticHeight(x, z);
+    const centerX = 120 * Math.sin(z * 0.0012);
+    const axisDist = Math.abs(x - centerX);
+    const valleyExt = smoothstep(560, 320, axisDist);
+    const southK = smoothstep(620, 900, z);
+    if (southK > 0 && valleyExt > 0) {
+      const sd = distToStream(x, z);
+      const meadow =
+        3.2 +
+        fbm(x * 0.0018, z * 0.0018, this.seed, 3) * 5.5 +
+        fbm(x * 0.009, z * 0.009, this.seed + 31, 2) * 1.0 -
+        Math.max(z - 900, 0) * 0.0012 -
+        1.5 * smoothstep(8.5, 2.5, sd); // stream channel continues south of the lake
+      h += (meadow - h) * southK * valleyExt * 0.94;
+    }
+    // Far south the corridor finally meets the ocean (~2.3-3 km out).
+    const oceanK = smoothstep(2300, 3000, z);
+    h += (-7 - h) * oceanK * 0.9;
+    return h;
   }
 
   private analyticHeight(x: number, z: number): number {
@@ -71,28 +156,68 @@ export class Heightfield {
     const nx = x / half;
     const nz = z / half;
     const d = Math.hypot(nx, nz);
-    // Island falloff: full land in the middle, seabed at the rim (~coastline ring).
+    // Island falloff: seabed at the rim (~coastline ring, open to the south).
     const island = smoothstep(1.0, 0.6, d);
-    let h = -7 + island * 10;
-    // Rolling hills.
-    h += island * fbm(x * 0.0016, z * 0.0016, this.seed, 4) * 30;
-    // North-east rocky ridge (the "rocky hills" biome).
-    const rg = Math.exp(-((x - 390) ** 2 + (z + 440) ** 2) / (2 * 270 ** 2));
-    h += rg * (36 + fbm(x * 0.004 + 9, z * 0.004, this.seed + 5, 3) * 24);
-    // South-west smaller hills.
-    const hg = Math.exp(-((x + 430) ** 2 + (z - 390) ** 2) / (2 * 310 ** 2));
-    h += hg * fbm(x * 0.003 + 4, z * 0.003, this.seed + 9, 3) * 20;
-    // Flatten the village plateau at the spawn so huts sit sensibly.
+
+    // Valley axis meanders slowly north–south; ridges rise E, W and N (3 sides).
+    const centerX = 120 * Math.sin(z * 0.0012);
+    const axisDist = Math.abs(x - centerX);
+    const valleyK = smoothstep(780, 360, axisDist); // 1 on the meadow floor
+    const sideK = smoothstep(360, 720, axisDist); // 1 on the side walls
+    const northK = smoothstep(300, 750, -z); // 1 at the headwall (north)
+
+    // Meadow: gently undulating floor.
+    const meadow = 2 + fbm(x * 0.0018, z * 0.0018, this.seed, 3) * 5.5 + fbm(x * 0.009, z * 0.009, this.seed + 31, 2) * 1.1 - z * 0.008; // tilts down to the south so the stream flows downhill
+    // Mountain masses: broad fbm + rocky detail, steeper toward the peaks.
+    const mount =
+      fbm(x * 0.0011 + 5, z * 0.0011, this.seed + 3, 4) * 125 + fbm(x * 0.005 + 2, z * 0.005, this.seed + 31, 3) * 22;
+
+    let h = -7 + island * 10 + island * 3;
+    h += valleyK * meadow;
+    h += sideK * mount;
+    h += northK * (mount * 0.55 + 60);
+
+    // Named peaks (200–280 m) with rocky breakup, on the three closed sides.
+    const peak = (px: number, pz: number, amp: number, w: number) => {
+      const g = Math.exp(-((x - px) ** 2 + (z - pz) ** 2) / (2 * w ** 2));
+      // Peaks are suppressed over the meadow core so their skirts never flood
+      // the valley floor — but release at the north headwall, where the
+      // valley legitimately ends in a summit.
+      const valleyCore = smoothstep(560, 300, axisDist) * (1 - northK);
+      return g * amp * (0.72 + 0.55 * fbm(x * 0.004 + 9, z * 0.004, this.seed + 7, 3)) * (1 - valleyCore * 0.92);
+    };
+    h += peak(540, -540, 150, 260); // NE
+    h += peak(-580, -460, 140, 250); // NW
+    h += peak(-40, -760, 190, 300); // N headwall summit
+    h += peak(760, 90, 105, 260); // E shoulder
+    h += peak(-780, 150, 100, 260); // W shoulder
+    if (h > 300) h = 300 + (h - 300) * 0.2; // soft cap: tallest summits ~300 m
+
+    // Stream channel carved through the low ground (fades out on high slopes).
+    const sd = distToStream(x, z);
+    if (sd < 9) {
+      const carveFall = 1 - smoothstep(18, 38, h);
+      h -= 1.9 * smoothstep(8.5, 2.5, sd) * carveFall;
+    }
+    // Lake basin in the south meadow.
+    const ld2 = (x - LAKE.x) ** 2 + (z - LAKE.z) ** 2;
+    h -= 3.2 * Math.exp(-ld2 / (2 * 55 ** 2));
+
+    // Village valley + flat green at the spawn (unchanged from before).
     const pd = Math.hypot(x - CONFIG.spawn.x, z - CONFIG.spawn.z);
-    const pk = smoothstep(85, 16, pd); // 1 inside 16 m → perfectly flat village green
+    const valleyVillageK = smoothstep(175, 45, pd);
+    const valleyH = 2.2 + fbm(x * 0.01, z * 0.01, this.seed + 41, 2) * 0.7;
+    h = h + (valleyH - h) * valleyVillageK * 0.85;
+    const pk = smoothstep(48, 14, pd); // 1 inside 14 m → perfectly flat village green
     h = h + (2.2 - h) * pk;
     return h;
   }
 
   private sample(grid: Float32Array, x: number, z: number): number {
-    const half = this.size / 2;
-    const gx = clamp(((x + half) / this.size) * (this.n - 1), 0, this.n - 1.001);
-    const gz = clamp(((z + half) / this.size) * (this.n - 1), 0, this.n - 1.001);
+    const half = this.gridHalf;
+    const span = half * 2;
+    const gx = clamp(((x + half) / span) * (this.n - 1), 0, this.n - 1.001);
+    const gz = clamp(((z + half) / span) * (this.n - 1), 0, this.n - 1.001);
     const ix = Math.floor(gx);
     const iz = Math.floor(gz);
     const fx = gx - ix;
@@ -106,11 +231,15 @@ export class Heightfield {
   }
 
   heightAt(x: number, z: number): number {
+    // Inside the baked grid: fast bilinear. Beyond it (chunk generation far
+    // ahead): evaluate the analytic extension directly.
+    if (Math.abs(x) > this.gridHalf || Math.abs(z) > this.gridHalf) return this.extendedHeight(x, z);
     return this.sample(this.grid, x, z);
   }
 
   /** 0 = arid, 1 = lush. Drives grass colour and forest density. */
   moistureAt(x: number, z: number): number {
+    if (Math.abs(x) > this.gridHalf || Math.abs(z) > this.gridHalf) return this.analyticMoisture(x, z);
     return this.sample(this.moistureGrid, x, z);
   }
 

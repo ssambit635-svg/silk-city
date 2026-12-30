@@ -28,7 +28,9 @@ export class FollowCamera {
     return out.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
   }
   rightXZ(out: THREE.Vector3): THREE.Vector3 {
-    return out.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    // Screen right = forward x up (right-handed): (-cosYaw, 0, sinYaw).
+    // (The previous +cos/-sin was the exact negation: D went screen-left.)
+    return out.set(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
   }
 
   update(

@@ -25,7 +25,10 @@ src/
     heightfield.ts     procedural island: noise → baked grid → heightAt/normalAt/moistureAt
     terrain.ts         terrain mesh (biome vertex colours) + water plane
     props.ts           instanced trees/rocks, huts, circle obstacles
-    sky.ts             sky dome shader, sun + hemisphere light, day/night (config.day.time)
+    sky.ts             sky dome shader, sun + hemisphere light, day/night, HDRI env, cloud decks
+    heightfog.ts       height/valley/stream fog shader patch (world/heightfog)
+    post.ts            cinematic chain: bloom + grade + OutputPass, low-end auto-fallback
+    chunks.ts          streaming outer world beyond the valley (256 m chunks, seeded)
   player/
     player.ts          placeholder samurai (capsule, straw hat, katana on back), on-foot movement
   horse/
@@ -86,6 +89,180 @@ riding to dismount (you step down on the horse's right).
 10. **Simple collisions in Phase 1.** Huts and big boulders register circle
     obstacles; actors (radius-aware) get pushed out. Full collision arrives with
     combat/interaction phases.
+
+## Visual pass (Phase 1.5)
+
+Controls, camera rig and HUD layout are unchanged in this pass (the debug
+overlay gained one line: live draw calls). All changes are in `src/world`
+plus `src/config.ts` values (`grass`, `atmosphere`).
+
+- **Terrain**: multi-octave heightfield now has rolling hills, two ridges
+  (NE + NW), a finer detail octave, and a broad shallow **valley** easing
+  into the flat village green at spawn. Vertex colours blend smoothly by
+  height/slope/moisture: seabed → sand → grass → forest floor → earth →
+  rock → scree, with no hard band edges.
+- **Grass**: one `InstancedMesh` pool of 9,000 tufts (`world/grass.ts`),
+  denser near the player and thinning to the rim of an 85 m disc; re-scatters
+  around the player as they travel. Tufts only land on grassy, gentle,
+  above-water ground. Wind sway is a vertex-shader patch
+  (`CONFIG.grass.windStrength` / `windSpeed`) phased per instance so gusts
+  ripple instead of moving in lockstep.
+- **Props**: trees are layered (4-tier pines, branched broadleaf) with
+  per-instance tint + tilt; rocks spawn in clusters of 2–3; huts sit on the
+  lowest sampled footprint corner with a stone footing and dirt apron —
+  and all 7 huts merge into a single draw call.
+- **Atmosphere/light**: exponential fog is **height-attenuated** on the
+  ground-covering materials (`world/heightfog.ts`): valleys haze over,
+  ridge tops stay clear. The sun arc is lowered (`sunElevationScale`)
+  for longer shadows, the sun colour is warmed, hemisphere ground is
+  cooler for contrast, and ACES tone mapping (`core/game.ts`) keeps
+  colours from washing out. Sky dome gradient + sun glow unchanged in form.
+
+**Draw calls (measured):** the whole scene is **51 meshes** (11 instanced:
+6 tree variants, shrubs ×2, rocks, grass, flowers ≈ 10,500 instances,
+plus merged cloud decks; ~1.3M triangles worst-case incl. hidden grass samples),
+so a frame costs roughly **60–75 draw calls** for the scene itself in the
+valley. The cinematic post chain adds its internal passes on top (Phase 1.8);
+outer chunks add ~5 draws each (terrain, 2 tree LODs, rocks, near flowers) —
+worst case ~35 loaded chunks keeps the total under ~400. Live numbers are in
+the debug overlay (`DRAW`, `POST`, `CHUNKS` lines).
+Read the exact live number in the debug overlay (`DRAW calls N`, backquote
+toggles). Budget: 60 fps desktop, 30 fps mid-range Android.
+
+## Scale rules (Phase 1.6 — grass / huts / terrain surface)
+
+- **Player height = 1.8 units is the base reference.** Nothing is scaled
+  from arbitrary numbers anymore.
+- **Grass**: each tuft is 7 curved, segmented blades with per-blade tilt;
+  blade heights 0.34–0.86 in geometry (world ≈0.3–0.9 after instance scale),
+  dark base → lighter tips. Density is full within 60 m of the player,
+  thins to zero at 80 m (`CONFIG.grass.denseRadius` / `radius`); bare near
+  the path (2.8 m), huts, boulders and steep slopes. Wind bends blades via a
+  layered-sine noise in the vertex shader, and blades brush aside within
+  1.5 m of the player/horse. Ground moisture drives the instance tint
+  (straw on dry ground, lush green when wet); ~46 static flower clumps.
+- **Huts**: footprint 5×4 m, walls 3 m, total ≈5.4 m ≈ **3× player height**,
+  roof overhangs walls by 0.8 m with a curved layered-thatch profile,
+  stone base 0.3 m + dirt apron, light-brown vertical-plank walls,
+  sliding door, warm paper windows, porch posts and a low fence.
+  Clusters of 2–4 (village 4, forest 3, coast 2), ≥15 m from spawn, each
+  rotated to face the dirt path; grounded on the lowest footprint corner.
+- **Dirt path** (`world/path.ts`): one main route (south coast → village →
+  forest huts → NW spur) + NE ridge and SE coast branches. Terrain vertex
+  colours blend a soft dirt edge into a worn dark centre and the mesh sits
+  ~0.08 m lower on the path. Grass keeps clear of it.
+- **Terrain surface**: a second detail-noise layer adds dry-earth patches
+  (arid) and dark moss (near water, wet), plus a repeating grain texture
+  for walking-distance detail. Rock outcrops (2–3 per cluster) sit on
+  steep slopes.
+
+## Valley environment (Phase 1.7)
+
+The island is now a **mountain valley ~1.5 km wide**, open to the south:
+a gently undulating meadow floor (2–14 m, tilting down southward) with
+ridges rising on the east, west and north to **200–300 m** (soft-capped),
+five named peaks with rocky fbm breakup, and exposed rock faces above
+~55 m (darker base, pale crest edges, scree fans at slope bottoms).
+Heightfield peaks are masked off over the meadow core so their skirts
+never flood the valley floor.
+
+- **Stream + lake**: a carved channel winds from the north headwall
+  through the meadow to a lake basin in the south (`world/heightfield.ts`
+  `STREAM_POINTS` / `LAKE`). A reflective ribbon follows the channel and
+  a disc fills the lake (`world/terrain.ts`).
+- **Grass**: 9 curved blades per tuft (wider, lighter — reads as clumps,
+  not spikes), 6,000 instances re-scattering around the player, full
+  density to 70 m, thinning to zero at 120 m. Wind = layered-sine noise
+  in the vertex shader; blades brush aside near the player/horse.
+  Flower patches cluster on the detail-noise field and along the stream
+  banks (blue / orange / white / red).
+- **Trees & LOD**: zoned placement — broadleaf on the valley floor and
+  along the stream, conifers on the mid-slopes, **nothing above the
+  95 m rock line**. 4 detailed variants near the valley centre grade to
+  2-piece simple variants beyond 520 m (distance-graded LOD, all
+  instanced). Shrubs ring the mountain base; red-berry bushes favour
+  the stream banks.
+- **Instancing everywhere**: terrain 1 draw, water/stream/lake 3,
+  trees 6, shrubs 2, rocks 1, grass 1, flowers 1, huts 1 (+1 windows).
+  Player/horse/HUD/controls/camera untouched by this pass.
+
+## Golden hour & cinematic grade (Phase 1.8)
+
+Default time is now **golden hour** (`config.day.time = 0.70`, sun ≈15°
+up, warm, long soft PCF shadows). Player character, camera rig and HUD
+layout are unchanged (the debug overlay gained one POST cost line).
+One controls bug was fixed on the way: the camera screen-right vector was
+exactly negated, so D walked screen-left (and the horse turned left);
+`rightXZ` is now forward×up. S was already camera-relative correct.
+
+- **HDRI sky light**: `world/sky.ts` builds a 1024×512 half-float equirect
+  env at boot (self-authored procedural gradient + hot sun disc — no
+  downloaded asset, zero file weight) and installs its PMREM as
+  `scene.environment`, so water/rock/props get real sky reflections and
+  soft sky fill. Strength: `config.sky.environmentIntensity`.
+- **Atmosphere**: height fog now also pools on the valley floor and along
+  the stream corridor (per-fragment distance to `STREAM_POINTS`), thinning
+  on the slopes and fading distant peaks to blue-grey. Soft cloud decks
+  (one merged draw, alpha planes) drift slowly over the summits.
+- **Materials**: terrain carries a repeating noise normal map; stream
+  banks are wet rock — darker in the vertex colours and shinier via a
+  roughness patch near the stream. Ocean/stream/lake are
+  MeshPhysicalMaterial with clearcoat, env reflections and drifting
+  normal detail. Props material is double-sided (thatch shells can no
+  longer vanish from above).
+- **Grade + bloom** (`world/post.ts`): RenderPass → UnrealBloom →
+  cinematic ShaderPass (warm highlights, teal shadows, gentle contrast +
+  saturation, soft vignette) → OutputPass (ACES + sRGB). Fully switchable
+  from `config.post` (`enabled`, `strength`, `bloom`, thresholds…);
+  `enabled:false` renders direct. The chain's ms cost is shown live in the
+  debug overlay (`POST grade+bloom N ms`). On low-end devices (few cores /
+  low memory / small coarse-pointer screens) bloom auto-disables and the
+  pixel-ratio cap drops — grade only.
+- **Grass**: 11 narrower, more-arched blades per tuft and near-white
+  instance tints (7,200 tufts): reads as a soft meadow carpet in golden
+  light instead of dark spikes.
+
+## Streaming world expansion (Phase 1.9)
+
+The valley is the centre of a much larger world. The central 2048 m square
+keeps its legacy terrain mesh and all Phase 1.7 placement; beyond it the
+world streams in **256 m chunks** (`world/chunks.ts`, `CONFIG.chunks`):
+
+- **Chunking**: grid aligned to the central square (outer chunks butt
+  against it with matching 8 m vertices). A chunk loads when its rect is
+  within **800 m** of the player and unloads beyond **960 m** (hysteresis).
+  At most **1 chunk builds per frame** (nearest first), so loading never
+  freezes the game; height/stream fog covers the load seam.
+- **Seeds**: each chunk's scatter is generated from
+  `chunkSeed(cx, cz)` (world seed xor chunk coords, hashed) via mulberry32 —
+  the same `(cx, cz)` always produces the same spots, trees and rocks.
+- **Per chunk**: terrain mesh (biome colours from the same height/slope/
+  moisture fields), instanced trees, instanced rocks, and instanced flower
+  patches in the near band. Grass stays a single player-following instanced
+  pool (7200 tufts, nothing beyond 120 m, smooth thinning): a static
+  per-chunk scatter cannot hold walking-distance density at sane instance
+  counts, and the pool works identically in the valley and the chunks.
+- **Heightfield**: the baked grid now spans 4096 m at the same 8 m step
+  (central points are bit-identical, so the valley is unchanged); beyond
+  2048 m the analytic extension evaluates directly. South of the lake the
+  meadow/stream corridor continues ~2 km to a distant ocean falloff, and
+  the ridge masses continue east/west/north. Actor bound is now 2000 m.
+- **Tree LOD (3 bands by distance)**: detailed (<300 m) → mid (<620 m,
+  3-tier pines / 4-clump broadleaf) → simple (>620 m, 3-part silhouettes).
+  Outer chunks rebuild their tree meshes when they cross a band; central
+  trees use the same bands measured from the valley centre.
+- **Horizon**: when chunks end (~800 m), a far ocean disc and a jagged
+  silhouette-ridge ring (snapped to the chunk grid, follows the player)
+  fill the view so there is never a visible world edge. The sky dome and
+  cloud decks also follow the player.
+- **Visual fixes**: grass blades are wider with a gradual taper and deeper
+  tip flop (soft clumps, sway kept); trees grew fuller (6-tier pines with
+  skirts, 8–9-clump broadleaf canopies on real branches, varied heights);
+  sun bloom is tamed (threshold 1.0, strength 0.18, smaller sky-sun core)
+  so the horizon keeps its colour; hut thatch is one clean ridge→eave
+  gradient instead of alternating strand bands.
+- **Debug overlay** gained loaded-chunk and visible-instance counts
+  (`CHUNKS loaded N · instances M`).
 
 ## Phase 1 scope (done criteria)
 

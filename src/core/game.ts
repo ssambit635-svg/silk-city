@@ -5,7 +5,10 @@ import { FollowCamera } from './camera';
 import { Heightfield } from '../world/heightfield';
 import { buildTerrain } from '../world/terrain';
 import { buildProps, type CircleObstacle } from '../world/props';
+import { buildGrass, buildFlowers, type GrassField, type FlowerField } from '../world/grass';
 import { Sky } from '../world/sky';
+import { CinematicPost } from '../world/post';
+import { ChunkManager } from '../world/chunks';
 import { Player } from '../player/player';
 import { Horse } from '../horse/horse';
 import { DebugOverlay } from '../ui/debug';
@@ -27,6 +30,11 @@ export class Game {
   private horse: Horse;
   private sky: Sky;
   private obstacles: CircleObstacle[];
+  private grass: GrassField;
+  private flowers: FlowerField;
+  private terrain: { update: (dt: number) => void };
+  private chunks: ChunkManager;
+  private post: CinematicPost;
   private debug: DebugOverlay;
 
   private clock = new THREE.Clock();
@@ -47,16 +55,19 @@ export class Game {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, CONFIG.render.pixelRatioMax));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap; // softer golden-hour shadows
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping; // sRGB out via OutputPass when post is on
+    this.renderer.toneMappingExposure = CONFIG.post.exposure;
 
     this.heights = new Heightfield();
-    buildTerrain(this.heights, this.scene);
+    this.terrain = buildTerrain(this.heights, this.scene);
     const props = buildProps(this.heights, this.scene);
     this.obstacles = props.obstacles;
+    this.grass = buildGrass(this.heights, this.obstacles, this.scene);
+    this.flowers = buildFlowers(this.heights, this.scene);
+    this.chunks = new ChunkManager(this.heights, this.scene);
 
-    this.sky = new Sky(this.scene);
+    this.sky = new Sky(this.scene, this.renderer);
     this.sky.bindFog(this.scene);
 
     this.player = new Player(this.heights);
@@ -66,6 +77,13 @@ export class Game {
 
     this.input = new Input(canvas);
     this.follow = new FollowCamera(window.innerWidth / window.innerHeight);
+    this.post = new CinematicPost(
+      this.renderer,
+      this.scene,
+      this.follow.camera,
+      window.innerWidth,
+      window.innerHeight,
+    );
     this.debug = new DebugOverlay(document.getElementById('debug')!);
     this.input.onToggleDebug = () => this.debug.toggle();
     initTouch(this.input);
@@ -76,7 +94,7 @@ export class Game {
   }
 
   private onResize = () => {
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.post.resize(window.innerWidth, window.innerHeight);
     this.follow.resize(window.innerWidth / window.innerHeight);
   };
 
@@ -147,6 +165,11 @@ export class Game {
       this.tmpFocus.copy(this.horse.pos);
     }
 
+    this.grass.update(dt, this.tmpFocus);
+    this.flowers.update(dt, this.tmpFocus);
+    this.terrain.update(dt); // drifting water normals
+    this.chunks.update(dt, this.tmpFocus); // streaming outer world (1 chunk/frame budget)
+    this.sky.tick(dt); // cloud drift
     this.follow.update(this.tmpFocus, this.mounted, lookDX, lookDY, dt, this.heights);
     this.sky.updateShadowFocus(this.tmpFocus);
 
@@ -158,6 +181,11 @@ export class Game {
       const actor = this.mounted ? this.horse.pos : this.player.pos;
       this.debug.render({
         fps: this.fpsEma,
+        drawCalls: this.renderer.info.render.calls,
+        postMs: this.post.active ? this.post.costMs : undefined,
+        postLabel: this.post.bloomEnabled ? 'grade+bloom' : 'grade only',
+        chunks: this.chunks.stats.loaded,
+        instances: this.chunks.stats.instances + CONFIG.grass.count,
         speed,
         mounted: this.mounted,
         gait: this.mounted ? this.horse.gait : this.player.grounded ? (speed > 5 ? 'sprinting' : speed > 0.6 ? 'walking' : 'standing') : 'jumping',
@@ -167,7 +195,7 @@ export class Game {
       });
     }
 
-    this.renderer.render(this.scene, this.follow.camera);
+    this.post.render(this.scene, this.follow.camera);
   };
 
   dispose() {
