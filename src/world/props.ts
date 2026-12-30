@@ -378,7 +378,15 @@ export function buildProps(
   const obstacles: CircleObstacle[] = [];
   const rnd = mulberry32(CONFIG.world.seed * 31 + 7);
   const half = CONFIG.world.size / 2 - 60;
-  const flatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: true });
+  // DoubleSide: thin thatch/gable shells must never vanish from above (they did in the wild).
+  const flatMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.9,
+    metalness: 0,
+    flatShading: true,
+    side: THREE.DoubleSide,
+    envMapIntensity: 0.5,
+  });
   injectHeightFog(flatMat);
 
   interface Spot {

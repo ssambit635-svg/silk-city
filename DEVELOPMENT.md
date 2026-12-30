@@ -25,7 +25,9 @@ src/
     heightfield.ts     procedural island: noise → baked grid → heightAt/normalAt/moistureAt
     terrain.ts         terrain mesh (biome vertex colours) + water plane
     props.ts           instanced trees/rocks, huts, circle obstacles
-    sky.ts             sky dome shader, sun + hemisphere light, day/night (config.day.time)
+    sky.ts             sky dome shader, sun + hemisphere light, day/night, HDRI env, cloud decks
+    heightfog.ts       height/valley/stream fog shader patch (world/heightfog)
+    post.ts            cinematic chain: bloom + grade + OutputPass, low-end auto-fallback
   player/
     player.ts          placeholder samurai (capsule, straw hat, katana on back), on-foot movement
   horse/
@@ -115,10 +117,11 @@ plus `src/config.ts` values (`grass`, `atmosphere`).
   cooler for contrast, and ACES tone mapping (`core/game.ts`) keeps
   colours from washing out. Sky dome gradient + sun glow unchanged in form.
 
-**Draw calls (measured):** the whole scene is **50 meshes** (11 instanced:
-6 tree variants, shrubs ×2, rocks, grass, flowers ≈ 10,300 instances,
-~1.19M triangles worst-case incl. hidden grass samples),
-so a frame costs roughly **60–75 draw calls** including the shadow pass.
+**Draw calls (measured):** the whole scene is **51 meshes** (11 instanced:
+6 tree variants, shrubs ×2, rocks, grass, flowers ≈ 10,500 instances,
+plus merged cloud decks; ~1.3M triangles worst-case incl. hidden grass samples),
+so a frame costs roughly **60–75 draw calls** for the scene itself. The
+cinematic post chain adds its internal passes on top — see Phase 1.8.
 Read the exact live number in the debug overlay (`DRAW calls N`, backquote
 toggles). Budget: 60 fps desktop, 30 fps mid-range Android.
 
@@ -178,6 +181,42 @@ never flood the valley floor.
 - **Instancing everywhere**: terrain 1 draw, water/stream/lake 3,
   trees 6, shrubs 2, rocks 1, grass 1, flowers 1, huts 1 (+1 windows).
   Player/horse/HUD/controls/camera untouched by this pass.
+
+## Golden hour & cinematic grade (Phase 1.8)
+
+Default time is now **golden hour** (`config.day.time = 0.70`, sun ≈15°
+up, warm, long soft PCF shadows). Player character, camera rig and HUD
+layout are unchanged (the debug overlay gained one POST cost line).
+One controls bug was fixed on the way: the camera screen-right vector was
+exactly negated, so D walked screen-left (and the horse turned left);
+`rightXZ` is now forward×up. S was already camera-relative correct.
+
+- **HDRI sky light**: `world/sky.ts` builds a 1024×512 half-float equirect
+  env at boot (self-authored procedural gradient + hot sun disc — no
+  downloaded asset, zero file weight) and installs its PMREM as
+  `scene.environment`, so water/rock/props get real sky reflections and
+  soft sky fill. Strength: `config.sky.environmentIntensity`.
+- **Atmosphere**: height fog now also pools on the valley floor and along
+  the stream corridor (per-fragment distance to `STREAM_POINTS`), thinning
+  on the slopes and fading distant peaks to blue-grey. Soft cloud decks
+  (one merged draw, alpha planes) drift slowly over the summits.
+- **Materials**: terrain carries a repeating noise normal map; stream
+  banks are wet rock — darker in the vertex colours and shinier via a
+  roughness patch near the stream. Ocean/stream/lake are
+  MeshPhysicalMaterial with clearcoat, env reflections and drifting
+  normal detail. Props material is double-sided (thatch shells can no
+  longer vanish from above).
+- **Grade + bloom** (`world/post.ts`): RenderPass → UnrealBloom →
+  cinematic ShaderPass (warm highlights, teal shadows, gentle contrast +
+  saturation, soft vignette) → OutputPass (ACES + sRGB). Fully switchable
+  from `config.post` (`enabled`, `strength`, `bloom`, thresholds…);
+  `enabled:false` renders direct. The chain's ms cost is shown live in the
+  debug overlay (`POST grade+bloom N ms`). On low-end devices (few cores /
+  low memory / small coarse-pointer screens) bloom auto-disables and the
+  pixel-ratio cap drops — grade only.
+- **Grass**: 11 narrower, more-arched blades per tuft and near-white
+  instance tints (7,200 tufts): reads as a soft meadow carpet in golden
+  light instead of dark spikes.
 
 ## Phase 1 scope (done criteria)
 

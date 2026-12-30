@@ -4,6 +4,8 @@
 export interface DebugStats {
   fps: number;
   drawCalls?: number;
+  postMs?: number; // cinematic chain cost (ms); undefined = post off
+  postLabel?: string;
   speed: number; // m/s
   mounted: boolean;
   gait: string; // on-foot gait label or horse gait
@@ -41,6 +43,7 @@ export class DebugOverlay {
       `<b>WIND ISLE</b> · debug \`<b>\`</b> to hide\n` +
       `FPS      <b>${Math.round(s.fps)}</b>\n` +
       (s.drawCalls !== undefined ? `DRAW     calls <b>${s.drawCalls}</b>\n` : '') +
+      (s.postMs !== undefined ? `POST     <b>${s.postLabel ?? 'grade+bloom'}</b> ${s.postMs.toFixed(1)} ms\n` : '') +
       `STATE    <b>${s.mounted ? 'RIDING' : 'ON FOOT'}</b> · ${s.gait}\n` +
       `SPEED    <b>${s.speed.toFixed(1)} m/s</b> (${kmh} km/h)\n` +
       `POS      x ${s.x.toFixed(1)} · y ${s.y.toFixed(1)} · z ${s.z.toFixed(1)}`;

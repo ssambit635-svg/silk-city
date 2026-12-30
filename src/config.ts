@@ -14,7 +14,7 @@ export const CONFIG = {
   day: {
     // 0..1 : 0.25 = sunrise, 0.5 = noon, 0.75 = sunset, 0 / 1 = midnight.
     // Change this one value to jump to any time of day.
-    time: 0.62,
+    time: 0.7, // golden hour: low warm sun (~12-14 deg), long shadows
   },
   player: {
     walkSpeed: 4.4,
@@ -66,7 +66,8 @@ export const CONFIG = {
   grass: {
     // Scale rule: blades are real-world sized — tuft height 0.3..0.9 units
     // against the 1.8-unit player. Geometry carries the curve; instances vary it.
-    count: 6000, // instanced tufts in the pool around the player
+    count: 7200, // instanced tufts in the pool around the player
+    bladesPerTuft: 11, // narrower blades, more per tuft: meadow carpet, not spikes
     radius: 120, // metres; no grass beyond this
     denseRadius: 70, // full density inside this; thins out smoothly to radius
     resscatterDistance: 30, // re-scatter when the player moves this far (m)
@@ -85,9 +86,39 @@ export const CONFIG = {
     depress: 0.08, // how far the path mesh sits below the surrounding grass (m)
   },
   atmosphere: {
-    fogDensity: 0.00085, // exponential fog density (height-attenuated on ground/props)
-    fogHeightFalloff: 0.014, // per-metre falloff so ridge tops stay clearer than valleys
+    fogDensity: 0.00105, // exponential fog density (height-attenuated on ground/props)
+    fogHeightFalloff: 0.0065, // per-metre falloff: ridges clearer than valleys, still hazy with distance
+    valleyFogBoost: 0.9, // extra haze pooled on the valley floor
+    valleyFogHeightFalloff: 0.035, // how quickly that valley pool thins with altitude
+    streamFogBoost: 1.35, // extra mist along the stream corridor
+    streamFogWidth: 55, // metres: stream-mist falloff width
     sunElevationScale: 0.78, // scales the sun arc down: lower sun = longer shadows
+  },
+  sky: {
+    environmentIntensity: 0.5, // procedural HDRI env-map strength (sky light + reflections)
+    cloudCount: 18, // cheap merged billboard decks over the peaks
+    cloudHeight: 360, // metres above the valley floor
+    cloudHeightSpread: 110,
+    cloudOpacity: 0.52,
+    cloudDriftSpeed: 2.6, // texture scroll speed (m/s-ish); slow drift
+  },
+  materials: {
+    terrainNormalScale: 0.5,
+    terrainEnvIntensity: 0.5,
+    wetStreamWidth: 7, // metres from the stream where rock/soil reads wet
+    wetStrength: 0.85,
+    waterEnvIntensity: 1.25,
+  },
+  post: {
+    enabled: true, // cinematic grade + bloom switch (config-only toggle)
+    strength: 1, // 0..1 grade strength; 0 = neutral pass-through grade
+    bloom: true,
+    bloomStrength: 0.32,
+    bloomThreshold: 0.82,
+    bloomRadius: 0.55,
+    exposure: 1.12, // ACES exposure (OutputPass reads the renderer exposure)
+    autoDisableBloomOnLowEnd: true, // weak phones/tablets: grade only, no bloom
+    lowEndPixelRatioMax: 1.3,
   },
   render: {
     pixelRatioMax: 2,

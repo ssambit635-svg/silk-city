@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG, clamp, smoothstep } from '../config';
-import { detailNoise, LAKE, STREAM_POINTS, type Heightfield } from './heightfield';
+import { detailNoise, distToStream, LAKE, STREAM_POINTS, type Heightfield } from './heightfield';
 import { distToPath } from './path';
 import { injectHeightFog } from './heightfog';
 
@@ -27,9 +27,63 @@ const C = {
   pathEdge: new THREE.Color('#97835f'),
   pathCentre: new THREE.Color('#6f5b40'),
   rockLight: new THREE.Color('#a39a8c'),
+  wetRock: new THREE.Color('#55504a'), // stream banks: darker when wet
+  wetEarth: new THREE.Color('#685741'),
 };
 
-export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
+/** Tileable value-noise normal map (DataTexture) for repeating ground/water detail. */
+function makeNoiseNormalTexture(size: number, strength: number, seed: number, repeat: number): THREE.DataTexture {
+  let s = seed >>> 0;
+  const rnd = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  let h = new Float32Array(size * size);
+  for (let i = 0; i < h.length; i++) h[i] = rnd();
+  for (let pass = 0; pass < 3; pass++) {
+    const nh = new Float32Array(size * size);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const xm = ((x - 1 + size) % size) * 1;
+        const xp = (x + 1) % size;
+        const ym = ((y - 1 + size) % size) * size;
+        const yp = ((y + 1) % size) * size;
+        nh[y * size + x] =
+          (h[y * size + x] * 2 + h[ym + x] + h[yp + x] + h[y * size + xm] + h[y * size + xp]) / 6;
+      }
+    }
+    h = nh;
+  }
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const ym = ((y - 1 + size) % size) * size;
+      const yp = (((y + 1) % size) * size);
+      const dx = (h[y * size + xp] - h[y * size + xm]) * strength;
+      const dy = (h[yp + x] - h[ym + x]) * strength;
+      const inv = 1 / Math.hypot(dx, dy, 1);
+      const i = (y * size + x) * 4;
+      data[i] = Math.round(((-dx * inv) * 0.5 + 0.5) * 255);
+      data[i + 1] = Math.round(((-dy * inv) * 0.5 + 0.5) * 255);
+      data[i + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      data[i + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function buildTerrain(
+  heights: Heightfield,
+  scene: THREE.Scene,
+): { update: (dt: number) => void } {
   const size = CONFIG.world.size;
   const seg = CONFIG.world.segments;
   const geo = new THREE.PlaneGeometry(size, size, seg, seg);
@@ -77,6 +131,11 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
       col.lerp(C.rock, rockF);
       // Pale exposed crestrock on gentle high faces (ridge edges catch light).
       col.lerp(C.rockLight, smoothstep(0.42, 0.14, slope) * smoothstep(85, 160, h) * 0.65);
+      // Wet banks: rock/soil darkens near the stream (matches the low roughness there).
+      const sdStream = distToStream(x, z);
+      const wetBand = Math.exp(-(sdStream * sdStream) / 72);
+      col.lerp(C.wetRock, wetBand * clamp(rockF * 0.9 + smoothstep(0.16, 0.3, slope) * 0.6, 0, 1) * 0.6);
+      col.lerp(C.wetEarth, wetBand * (1 - rockF) * smoothstep(0.5, 0.18, slope) * 0.45);
       // Sand band at the coast, only where the ground is still gentle.
       const sandF = smoothstep(water + 2.6, water + 0.5, h) * smoothstep(0.42, 0.14, slope);
       col.lerp(C.sand, sandF);
@@ -118,8 +177,37 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
   grainTex.minFilter = THREE.LinearMipmapLinearFilter;
   grainTex.needsUpdate = true;
 
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, map: grainTex, roughness: 1, metalness: 0 });
+  const groundNormal = makeNoiseNormalTexture(128, 2.2, 424243, 420);
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: grainTex,
+    normalMap: groundNormal,
+    normalScale: new THREE.Vector2(CONFIG.materials.terrainNormalScale, CONFIG.materials.terrainNormalScale),
+    roughness: 0.93,
+    metalness: 0,
+    envMapIntensity: CONFIG.materials.terrainEnvIntensity,
+  });
   injectHeightFog(mat);
+  // Wet rock near the stream: darker (vertex colour above) AND shinier (roughness drops there).
+  const fogCompile = mat.onBeforeCompile;
+  mat.customProgramCacheKey = () => 'terrainWetV1';
+  mat.onBeforeCompile = (shader, renderer) => {
+    fogCompile(shader, renderer);
+    shader.uniforms.uWetStreamWidth = { value: CONFIG.materials.wetStreamWidth };
+    shader.uniforms.uWetStrength = { value: CONFIG.materials.wetStrength };
+    shader.fragmentShader = (
+      'uniform float uWetStreamWidth;\nuniform float uWetStrength;\n' + shader.fragmentShader
+    ).replace(
+      '#include <roughnessmap_fragment>',
+      `#include <roughnessmap_fragment>
+      {
+        float wetSd = streamDistance( vFogWorldPos.xz );
+        float wetF = uWetStrength * exp( -( wetSd * wetSd ) / max( 1.0, 2.0 * uWetStreamWidth * uWetStreamWidth ) );
+        wetF *= 1.0 - smoothstep( 4.0, 28.0, vFogWorldPos.y );
+        roughnessFactor = mix( roughnessFactor, 0.3, clamp( wetF, 0.0, 1.0 ) );
+      }`,
+    );
+  };
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   scene.add(mesh);
@@ -127,12 +215,18 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
   // Water: one big soft disc. (A real shoreline foam pass comes in a later phase.)
   const waterGeo = new THREE.CircleGeometry(size * 0.72, 48);
   waterGeo.rotateX(-Math.PI / 2);
-  const waterMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#2e6f8e'),
+  const oceanNormal = makeNoiseNormalTexture(128, 1.4, 987654, 160);
+  const waterMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color('#2a6078'),
     transparent: true,
-    opacity: 0.82,
-    roughness: 0.28,
-    metalness: 0.05,
+    opacity: 0.84,
+    roughness: 0.14,
+    metalness: 0,
+    clearcoat: 0.7,
+    clearcoatRoughness: 0.25,
+    normalMap: oceanNormal,
+    normalScale: new THREE.Vector2(0.3, 0.3),
+    envMapIntensity: CONFIG.materials.waterEnvIntensity,
   });
   injectHeightFog(waterMat);
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
@@ -140,12 +234,18 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
   scene.add(waterMesh);
 
   // Stream + lake: reflective water following the carved channel.
-  const streamMat = new THREE.MeshPhongMaterial({
-    color: new THREE.Color('#2f6d94'),
-    specular: new THREE.Color('#cfe8ff'),
-    shininess: 110,
+  const streamNormal = makeNoiseNormalTexture(128, 1.8, 13579, 1);
+  const streamMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color('#2e6d8c'),
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
+    roughness: 0.08,
+    metalness: 0,
+    clearcoat: 1,
+    clearcoatRoughness: 0.12,
+    normalMap: streamNormal,
+    normalScale: new THREE.Vector2(0.5, 0.5),
+    envMapIntensity: CONFIG.materials.waterEnvIntensity * 1.1,
   });
   injectHeightFog(streamMat);
   {
@@ -163,6 +263,7 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
     stations.push(STREAM_POINTS[STREAM_POINTS.length - 1]);
     const posArr: number[] = [];
     const normArr: number[] = [];
+    const uvArr: number[] = [];
     const idxArr: number[] = [];
     stations.forEach(([sx, sz], i) => {
       const next = stations[Math.min(i + 1, stations.length - 1)];
@@ -178,6 +279,7 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
       const y = heights.heightAt(sx, sz) + 0.55;
       posArr.push(sx + px * hw, y, sz + pz * hw, sx - px * hw, y, sz - pz * hw);
       normArr.push(0, 1, 0, 0, 1, 0);
+      uvArr.push(i * 0.55, 0, i * 0.55, 0.28); // ~12 m tiles: matches the lake disc scale
       if (i > 0) {
         const a = (i - 1) * 2;
         idxArr.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
@@ -186,7 +288,7 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
     const ribbon = new THREE.BufferGeometry();
     ribbon.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
     ribbon.setAttribute('normal', new THREE.Float32BufferAttribute(normArr, 3));
-    ribbon.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((posArr.length / 3) * 2), 2));
+    ribbon.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
     ribbon.setIndex(idxArr);
     const streamMesh = new THREE.Mesh(ribbon, streamMat);
     scene.add(streamMesh);
@@ -199,4 +301,13 @@ export function buildTerrain(heights: Heightfield, scene: THREE.Scene): void {
     lake.position.set(LAKE.x, lakeY, LAKE.z);
     scene.add(lake);
   }
+
+  let waterTime = 0;
+  return {
+    update(dt: number) {
+      waterTime += dt;
+      oceanNormal.offset.set(waterTime * 0.004, waterTime * 0.0026);
+      streamNormal.offset.set(waterTime * 0.012, waterTime * 0.007);
+    },
+  };
 }

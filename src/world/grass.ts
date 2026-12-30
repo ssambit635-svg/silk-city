@@ -3,6 +3,7 @@ import { CONFIG, clamp } from '../config';
 import type { Heightfield } from './heightfield';
 import { distToPath } from './path';
 import { detailNoise, distToStream } from './heightfield';
+import { applyHeightFog } from './heightfog';
 import { mulberry32, type CircleObstacle } from './props';
 
 /*
@@ -78,21 +79,22 @@ function pushBlade(
   }
 }
 
-/** Tuft geometry: 7 blades fanning from a centre point. */
+/** Tuft geometry: blades fanning from a centre point (CONFIG.grass.bladesPerTuft). */
 function tuftGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const colors: number[] = [];
   const normals: number[] = [];
   const rnd = mulberry32(4242);
-  const bases = [new THREE.Color('#4f6633'), new THREE.Color('#5a7038'), new THREE.Color('#47602f')];
-  const tips = [new THREE.Color('#a4bd72'), new THREE.Color('#b5cb85'), new THREE.Color('#97b162')];
-  for (let i = 0; i < 9; i++) {
-    const yaw = (i / 9) * Math.PI * 2 + rnd() * 0.7;
-    const h = 0.34 + rnd() * 0.52; // 0.34..0.86 — inside the 0.3..0.9 rule
-    const tilt = 0.1 + rnd() * 0.34;
-    // Wide blades (0.16–0.2 m at the base) so tufts read as grass clumps,
-    // not dark spikes, from walking distance.
-    pushBlade(positions, colors, normals, yaw, tilt, h, 0.16 + rnd() * 0.04, bases[i % 3], tips[i % 3], rnd);
+  const bases = [new THREE.Color('#66793f'), new THREE.Color('#718548'), new THREE.Color('#5d7039')];
+  const tips = [new THREE.Color('#b7cc82'), new THREE.Color('#c6da94'), new THREE.Color('#a9c173')];
+  const bladeCount = CONFIG.grass.bladesPerTuft;
+  for (let i = 0; i < bladeCount; i++) {
+    const yaw = (i / bladeCount) * Math.PI * 2 + rnd() * 0.7;
+    const h = 0.36 + rnd() * 0.48; // 0.36..0.84 — inside the 0.3..0.9 rule
+    const tilt = 0.16 + rnd() * 0.36; // more arch: meadow blades flop, they don't spike up
+    // Narrow blades (0.09–0.13 m) in larger numbers: tufts read as a soft
+    // grass carpet at walking distance instead of dark agave spikes.
+    pushBlade(positions, colors, normals, yaw, tilt, h, 0.09 + rnd() * 0.04, bases[i % 3], tips[i % 3], rnd);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -111,13 +113,11 @@ function patchGrassShader(mat: THREE.MeshStandardMaterial, bendScale: number) {
     shader.uniforms.uPlayerXZ = { value: new THREE.Vector2(0, 9999) };
     shader.uniforms.uPlayerBendR = { value: CONFIG.grass.playerBendRadius };
     shader.uniforms.uPlayerBendS = { value: CONFIG.grass.playerBendStrength * bendScale };
-    shader.uniforms.uFogDensityH = { value: CONFIG.atmosphere.fogDensity };
-    shader.uniforms.uFogHeightFalloff = { value: CONFIG.atmosphere.fogHeightFalloff };
     mat.userData.shader = shader;
+    applyHeightFog(shader as never);
 
     shader.vertexShader = (
       'uniform float uWindTime;\nuniform float uWindStrength;\nuniform vec2 uPlayerXZ;\nuniform float uPlayerBendR;\nuniform float uPlayerBendS;\n' +
-      'varying float vFogWorldY;\n' +
       shader.vertexShader
     )
       .replace(
@@ -148,30 +148,7 @@ function patchGrassShader(mat: THREE.MeshStandardMaterial, bendScale: number) {
             transformed.z += ( dirW.x * iFwd.x + dirW.y * iFwd.z ) * pf;
           }
         }`,
-      )
-      .replace(
-        '#include <project_vertex>',
-        `#include <project_vertex>
-        {
-          vec4 fw4 = vec4( transformed, 1.0 );
-          #ifdef USE_INSTANCING
-            fw4 = instanceMatrix * fw4;
-          #endif
-          vFogWorldY = ( modelMatrix * fw4 ).y;
-        }`,
       );
-
-    shader.fragmentShader = (
-      'varying float vFogWorldY;\nuniform float uFogDensityH;\nuniform float uFogHeightFalloff;\n' +
-      shader.fragmentShader
-    ).replace(
-      '#include <fog_fragment>',
-      `#ifdef USE_FOG
-        float fogHgtF = exp( - max( vFogWorldY, 0.0 ) * uFogHeightFalloff );
-        float fogHF = 1.0 - exp( - uFogDensityH * uFogDensityH * vFogDepth * vFogDepth * fogHgtF );
-        gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, clamp( fogHF, 0.0, 1.0 ) );
-      #endif`,
-    );
   };
 }
 
@@ -192,8 +169,9 @@ export function buildGrass(
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
-    roughness: 1,
+    roughness: 0.92,
     metalness: 0,
+    envMapIntensity: 0.35,
   });
   patchGrassShader(mat, 1);
 
@@ -208,8 +186,8 @@ export function buildGrass(
   const q = new THREE.Quaternion();
   const e = new THREE.Euler();
   const col = new THREE.Color();
-  const dryTint = new THREE.Color('#e6d49c'); // light multipliers: tint, don't darken
-  const lushTint = new THREE.Color('#b9d29a');
+  const dryTint = new THREE.Color('#f7ead0'); // near-white multipliers: hue shift, never a darkening wash
+  const lushTint = new THREE.Color('#f2f7dc');
   const center: { x: number; z: number } = { x: CONFIG.spawn.x, z: CONFIG.spawn.z };
   let windTime = 0;
 
@@ -249,7 +227,7 @@ export function buildGrass(
         // Dry ground → straw tint; wet ground → lush green. Both multiply the
         // baked base→tip gradient (which stays readable in all tints).
         col.copy(dryTint).lerp(lushTint, clamp((moist - 0.25) * 1.8, 0, 1));
-        col.offsetHSL((rnd() - 0.5) * 0.02, 0, (rnd() - 0.5) * 0.08);
+        col.offsetHSL((rnd() - 0.5) * 0.02, 0, (rnd() - 0.5) * 0.04);
         mesh.setColorAt(i, col);
         placed = true;
       }
