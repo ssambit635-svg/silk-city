@@ -157,6 +157,10 @@ export const KATANA_SWINGS: Record<KatanaSwingKind, KatanaSwingDef> = {
   spin: { duration: 0.55, hitT: 0.32, damage: 140, range: 2.3, minDot: -1, knock: 5 },
 };
 
+/** Katana ready stance: centred on screen (offsets the rig's bottom-right anchor). */
+const KATANA_IDLE_POS = { x: -0.27, y: -0.02, z: 0 };
+const KATANA_IDLE_ROT = { x: -0.30, y: 0.20, z: -0.60 };
+
 /* ---------------- viewmodels + firing state ---------------- */
 
 export interface FireContext {
@@ -224,6 +228,10 @@ export class WeaponSystem {
   } | null = null;
   private customBow: THREE.Group | null = null;
   private katanaHolder: THREE.Group | null = null;
+  private katanaSaya: THREE.Group | null = null;
+  private customKatana: THREE.Group | null = null;
+  private katanaMixer: THREE.AnimationMixer | null = null;
+  private katanaClips = new Map<string, THREE.AnimationClip>();
 
   private rig = new THREE.Group();
   private models: Record<WeaponId, THREE.Group> = {} as Record<WeaponId, THREE.Group>;
@@ -254,6 +262,7 @@ export class WeaponSystem {
     this.showOnly('bow');
     this.tryLoadCustomBow();
     this.buildTrail();
+    this.tryLoadCustomKatana();
   }
 
   private mat(color: string, roughness = 0.8, metalness = 0) {
@@ -582,14 +591,15 @@ export class WeaponSystem {
 
     // ---- holder: idle FP pose (blade up-right, tip forward) ----
     const holder = new THREE.Group();
-    holder.position.set(0.30, -0.30, -0.55);
-    holder.rotation.set(-0.30, 0.20, -0.60);
+    holder.position.set(KATANA_IDLE_POS.x, KATANA_IDLE_POS.y, KATANA_IDLE_POS.z);
+    holder.rotation.set(KATANA_IDLE_ROT.x, KATANA_IDLE_ROT.y, KATANA_IDLE_ROT.z);
     holder.add(sword);
     g.add(holder);
     this.katanaHolder = holder;
 
     // ---- scabbard (saya) worn at the hip: static while the sword is drawn ----
     const saya = new THREE.Group();
+    this.katanaSaya = saya;
     saya.position.set(-0.18, -0.38, -0.45);
     saya.rotation.set(0.15, 0.1, 2.25);
     g.add(saya);
@@ -800,6 +810,7 @@ export class WeaponSystem {
     } else if (this.current === 'katana' && this.katanaHolder) {
       const h = this.katanaHolder;
       this.timeAcc += dt;
+      if (this.customKatana) this.katanaMixer?.update(dt);
       if (this.comboT > 0) {
         this.comboT -= dt;
         if (this.comboT <= 0) this.comboIndex = 0;
@@ -809,9 +820,11 @@ export class WeaponSystem {
         const c = THREE.MathUtils.clamp((this.katanaHoldT - 0.20) / 0.45, 0, 1);
         this.katanaChargeAmt = c;
         const shake = c >= 1 ? Math.sin(this.timeAcc * 55) * 0.01 : 0;
-        // windup pose: blade draws back and up as charge builds
-        h.rotation.set(-0.30 - c * 0.55 + shake, 0.20 - c * 0.35, -0.60 - c * 0.45);
-        h.position.set(0.30, -0.30 + c * 0.05, -0.55 + c * 0.07);
+        // charge windup: sword raises up-right off centre, trembling at full
+        if (!this.customKatana) {
+          h.rotation.set(KATANA_IDLE_ROT.x - c * 1.5 + shake, KATANA_IDLE_ROT.y + c * 0.25, KATANA_IDLE_ROT.z + c * 0.1);
+          h.position.set(KATANA_IDLE_POS.x + c * 0.08, KATANA_IDLE_POS.y + c * 0.28, KATANA_IDLE_POS.z + c * 0.15);
+        }
       } else if (this.katanaPhase === 'swing') {
         this.swingT += dt;
         const def = KATANA_SWINGS[this.swingKind];
@@ -824,14 +837,23 @@ export class WeaponSystem {
           this.katanaPhase = 'idle';
           this.comboT = 1.0; // window to continue the light-combo chain
           this.cooldown = Math.max(this.cooldown, 0.05);
-          h.rotation.set(-0.30, 0.20, -0.60);
-          h.position.set(0.30, -0.30, -0.55);
-        } else {
+          if (!this.customKatana) {
+            h.rotation.set(KATANA_IDLE_ROT.x, KATANA_IDLE_ROT.y, KATANA_IDLE_ROT.z);
+            h.position.set(KATANA_IDLE_POS.x, KATANA_IDLE_POS.y, KATANA_IDLE_POS.z);
+          } else {
+            this.playKatanaIdle();
+          }
+        } else if (!this.customKatana) {
           this.poseSwing(h, this.swingKind, t);
+          // camera-space roll punch sells the arc size
+          const rollSign = this.swingKind === 'light1' ? 1 : this.swingKind === 'light2' ? -1 : this.swingKind === 'spin' ? 0 : 0.6;
+          this.rig.rotation.z += rollSign * 0.055 * Math.sin(Math.min(1, t) * Math.PI);
         }
+      } else if (!this.customKatana) {
+        h.rotation.set(KATANA_IDLE_ROT.x, KATANA_IDLE_ROT.y, KATANA_IDLE_ROT.z);
+        h.position.set(KATANA_IDLE_POS.x, KATANA_IDLE_POS.y, KATANA_IDLE_POS.z);
       } else {
-        h.rotation.set(-0.30, 0.20, -0.60);
-        h.position.set(0.30, -0.30, -0.55);
+        this.playKatanaIdle();
       }
       this.updateKatanaTrail(dt);
       this.updateChargeGlow();
@@ -879,6 +901,7 @@ export class WeaponSystem {
     this.trailPts = [];
     if (ctx.onKatanaSwing) ctx.onKatanaSwing(kind);
     else ctx.onShootSound('katana');
+    this.playKatanaClip(kind);
     if (kind === 'light1' || kind === 'light2') this.comboIndex++;
     else this.comboIndex = 0; // finisher / heavy / spin break the chain
   }
@@ -891,31 +914,50 @@ export class WeaponSystem {
   }
 
   private poseSwing(h: THREE.Group, kind: KatanaSwingKind, t: number) {
-    const IDLE = { x: -0.30, y: 0.20, z: -0.60 };
+    const P = KATANA_IDLE_POS;
+    const R = KATANA_IDLE_ROT;
     if (kind === 'spin') {
-      const u = 1 - Math.pow(1 - t, 3); // ease-out full turn
-      const arc = Math.sin(t * Math.PI);
-      h.rotation.set(IDLE.x - 0.18 * arc, IDLE.y + u * Math.PI * 2, IDLE.z + 0.3 * arc);
-      h.position.set(0.30, -0.30 - 0.04 * arc, -0.55 - 0.05 * arc);
+      // blade whips a full circle around the centre of the screen
+      const a = (1 - Math.pow(1 - t, 2)) * Math.PI * 2; // ease-out turn
+      h.position.set(P.x + Math.sin(a) * 0.20, P.y - Math.cos(a) * 0.05 + 0.02, P.z - 0.05);
+      h.rotation.set(R.x - 0.2, R.y + a, R.z);
       return;
     }
-    const knots: Record<'light1' | 'light2' | 'finisher' | 'heavy', [number, number, number, number, number, number][]> = {
-      light1: [[0, 0, 0, 0, 0, 0], [0.22, -0.12, 0.55, 0.28, 0, 0.01], [0.5, 0.12, -0.9, -0.38, 0.08, 0], [1, 0, 0, 0, 0, 0]],
-      light2: [[0, 0, 0, 0, 0, 0], [0.22, -0.12, -0.55, -0.28, 0, 0.01], [0.5, 0.12, 0.9, 0.38, 0.08, 0], [1, 0, 0, 0, 0, 0]],
-      finisher: [[0, 0, 0, 0, 0, 0], [0.35, -1.2, 0.18, 0.12, -0.03, 0.05], [0.55, 0.55, -0.12, -0.18, 0.11, -0.02], [1, 0, 0, 0, 0, 0]],
-      heavy: [[0, 0, 0, 0, 0, 0], [0.45, -1.5, 0.25, 0.15, -0.04, 0.06], [0.68, 0.75, -0.15, -0.22, 0.15, -0.03], [1, 0, 0, 0, 0, 0]],
+    // absolute holder keyframes: windup to one side, strike ACROSS the screen, follow-through, recover
+    type Knot = [number, number, number, number, number, number, number]; // t, px,py,pz, rx,ry,rz
+    const IDLEK: Knot = [0, P.x, P.y, P.z, R.x, R.y, R.z];
+    const ENDK: Knot = [1, P.x, P.y, P.z, R.x, R.y, R.z];
+    const table: Record<'light1' | 'light2' | 'finisher' | 'heavy', Knot[]> = {
+      light1: [IDLEK,
+        [0.20, -0.06, 0.10, 0.08, -0.42, 0.72, -0.98],
+        [0.42, -0.54, -0.12, -0.10, -0.02, -0.70, 0.55],
+        [0.62, -0.60, -0.16, -0.04, -0.16, -0.80, 0.85],
+        ENDK],
+      light2: [IDLEK,
+        [0.20, -0.48, 0.08, 0.08, -0.42, -0.35, 0.75],
+        [0.42, -0.02, -0.10, -0.10, -0.02, 1.05, -0.85],
+        [0.62, 0.04, -0.14, -0.04, -0.16, 1.15, -1.05],
+        ENDK],
+      finisher: [IDLEK,
+        [0.34, -0.24, 0.24, 0.12, -1.55, 0.35, -0.40],
+        [0.55, -0.28, -0.20, -0.18, 0.65, 0.05, -0.55],
+        ENDK],
+      heavy: [IDLEK,
+        [0.44, -0.20, 0.30, 0.16, -1.85, 0.45, -0.50],
+        [0.68, -0.28, -0.26, -0.22, 0.90, -0.05, -0.72],
+        ENDK],
     };
-    const ks = knots[kind];
+    const ks = table[kind];
     let a = ks[0], b = ks[ks.length - 1];
     for (let i = 0; i < ks.length - 1; i++) {
       if (t >= ks[i][0] && t <= ks[i + 1][0]) { a = ks[i]; b = ks[i + 1]; break; }
     }
     const span = Math.max(b[0] - a[0], 1e-5);
     let u = THREE.MathUtils.clamp((t - a[0]) / span, 0, 1);
-    u = u * u * (3 - 2 * u); // smoothstep
+    u = u * u * (3 - 2 * u); // smoothstep per segment (snap on strike segments)
     const L = (i: number) => a[i] + (b[i] - a[i]) * u;
-    h.rotation.set(IDLE.x + L(1), IDLE.y + L(2), IDLE.z + L(3));
-    h.position.set(0.30, -0.30 + L(5), -0.55 - L(4));
+    h.position.set(L(1), L(2), L(3));
+    h.rotation.set(L(4), L(5), L(6));
   }
 
   private buildTrail() {
@@ -943,7 +985,8 @@ export class WeaponSystem {
 
   private updateKatanaTrail(dt: number) {
     const mesh = this.trailMesh;
-    if (!mesh || !this.katanaTip || !this.katanaBase) return;
+    if (!mesh) return;
+    if (this.customKatana || !this.katanaTip || !this.katanaBase) { mesh.visible = false; return; }
     for (const p of this.trailPts) p.age += dt;
     this.trailPts = this.trailPts.filter((p) => p.age < 0.16);
     if (this.katanaPhase === 'swing') {
@@ -989,6 +1032,78 @@ export class WeaponSystem {
     this.katanaGlow += (target - this.katanaGlow) * 0.35;
     const g = this.katanaGlow;
     for (const m of this.katanaBladeMats) m.emissive.setRGB(g * 0.5, g * 0.14, g * 0.02);
+  }
+
+  /* ---------------- optional custom katana model + clips ----------------
+   * Drop a first-person rigged katana GLB at /models/katana.glb (with
+   * animation clips named light1/light2/finisher/heavy/spin/idle) and it
+   * replaces the procedural katana. Third-person character packs do NOT
+   * work as-is — clips must be authored for a first-person viewmodel rig. */
+
+  private playKatanaClip(kind: KatanaSwingKind) {
+    if (!this.katanaMixer) return;
+    const clip = this.katanaClips.get(kind) ?? this.katanaClips.get('idle');
+    if (!clip) return;
+    const action = this.katanaMixer.clipAction(clip);
+    this.katanaMixer.stopAllAction();
+    action.reset().setLoop(THREE.LoopOnce, 1).setEffectiveWeight(1).play();
+    action.clampWhenFinished = true;
+  }
+
+  private playKatanaIdle() {
+    if (!this.katanaMixer) return;
+    const clip = this.katanaClips.get('idle');
+    if (!clip) return;
+    const a = this.katanaMixer.clipAction(clip);
+    if (a.isRunning()) return;
+    this.katanaMixer.stopAllAction();
+    a.reset().setLoop(THREE.LoopRepeat, Infinity).setEffectiveWeight(1).play();
+  }
+
+  private tryLoadCustomKatana() {
+    try {
+      const loader = new GLTFLoader();
+      loader.load('/models/katana.glb', (gltf) => {
+        try {
+          const model = gltf.scene;
+          const bbox = new THREE.Box3().setFromObject(model);
+          const size = bbox.getSize(new THREE.Vector3());
+          const s = 1.3 / Math.max(size.y, size.x, size.z, 0.001);
+          model.scale.setScalar(s);
+          model.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = false; o.receiveShadow = false; } });
+
+          const holder = new THREE.Group();
+          holder.position.set(KATANA_IDLE_POS.x, KATANA_IDLE_POS.y + 0.04, 0.05);
+          holder.add(model);
+          this.models.katana.add(holder);
+          if (this.katanaHolder) this.katanaHolder.visible = false;
+          if (this.katanaSaya) this.katanaSaya.visible = false;
+          this.customKatana = holder;
+
+          // map clips by name, fall back to declaration order
+          const mapName = (n: string): string | null => {
+            const x = n.toLowerCase();
+            if (x.includes('idle')) return 'idle';
+            if (x.includes('spin') || x.includes('charge')) return 'spin';
+            if (x.includes('heavy')) return 'heavy';
+            if (x.includes('finish') || x.includes('overhead') || x.includes('combo3') || x.includes('light3')) return 'finisher';
+            if (x.includes('light2') || x.includes('combo2') || x.includes('backhand')) return 'light2';
+            if (x.includes('light1') || x.includes('combo1') || x.includes('forehand') || x.includes('slash')) return 'light1';
+            return null;
+          };
+          const order = ['light1', 'light2', 'finisher', 'heavy', 'spin'];
+          let fallbackIdx = 0;
+          for (const clip of gltf.animations) {
+            const key = mapName(clip.name) ?? (fallbackIdx < order.length ? order[fallbackIdx++] : null);
+            if (key && !this.katanaClips.has(key)) this.katanaClips.set(key, clip);
+          }
+          if (gltf.animations.length > 0) {
+            this.katanaMixer = new THREE.AnimationMixer(model);
+            this.playKatanaIdle();
+          }
+        } catch { /* keep procedural katana */ }
+      }, undefined, () => { /* no custom katana file — procedural stays */ });
+    } catch { /* ignore */ }
   }
 
   muzzleWorld(out: THREE.Vector3): THREE.Vector3 {

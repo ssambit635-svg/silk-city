@@ -137,4 +137,23 @@ function mkKatana() {
   check('katana swing + trail updates run clean', !threw);
 }
 
+// ---- animation travel: centred idle, swing crosses the whole screen ----
+{
+  const { ws, ctx, step } = mkKatana();
+  const holder = (ws as unknown as { katanaHolder: THREE.Group }).katanaHolder;
+  const idleX = holder.position.x;
+  check('katana idle stance is screen-centre', Math.abs(idleX + 0.27) < 0.02, `idleX=${idleX.toFixed(2)}`);
+  ws.katanaPress();
+  ws.katanaRelease(ctx); // light1 forehand
+  step(0.06); // t~0.2 windup peak (cocked right)
+  const windupX = holder.position.x;
+  step(0.07); // t~0.43 blade-pass (swept left)
+  const passX = holder.position.x;
+  check('light1 travels right->left across screen', windupX > idleX + 0.1 && passX < idleX - 0.1,
+    `windup=${windupX.toFixed(2)} pass=${passX.toFixed(2)} idle=${idleX.toFixed(2)}`);
+  step(0.4); // swing complete -> back to ready stance
+  check('katana returns to centre stance', Math.abs(holder.position.x - idleX) < 0.02,
+    `x=${holder.position.x.toFixed(2)}`);
+}
+
 finish('phase4');

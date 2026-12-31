@@ -72,4 +72,4 @@ bow visibly bends with your grip + draw hands on it.
 - `src/game/economy.ts` — points wallet + shop
 - `src/game/hud.ts`, `audio.ts`, `particles.ts`, `textures.ts`, `config.ts`
 - `src/game/arrows.ts` — physical arrows (gravity, wall/bot/player hits)
-- `test/` — headless logic suites (147 checks)
+- `test/` — headless logic suites (150 checks)

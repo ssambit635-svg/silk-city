@@ -148,6 +148,24 @@ playtests one build.
 - Phase 4 playtest: combo feel + trail look, charge timing, spin
   fairness, hitstop/slow-mo strength, two-hand grip readability.
 
+### Phase 5 — katana animation fix (owner: "ek jagah pe slice ho raha hai")
+
+- Root cause: Phase 4 swings only *rotated* the holder in place at the
+  bottom-right corner. Rebuilt as proper first-person arcs: ready
+  stance **centred on screen**, windup pulls the sword to one side,
+  strike sweeps **across the centre** to the other side with
+  follow-through, then glides back. Heavy/finisher are overhead chops
+  through centre; spin orbits the blade around centre. Rig roll punch
+  during swings sells the travel.
+- Owner asked to reuse a free engine-kit animation (the linked Dark
+  Samurai set is a paid third-person UE pack; sandbox cannot fetch
+  Fab/YouTube assets). Added drop-in loader anyway:
+  `public/models/katana.glb` with clips named
+  light1/light2/finisher/heavy/spin/idle replaces the procedural
+  katana via AnimationMixer (must be FP-rigged, not third-person).
+- Tests: +3 pose checks (centred idle, right->left travel measured on
+  the holder, return-to-centre). 150/150 pass, build clean.
+
 ## Scope guardrails
 
 - No open world, no streaming, no external models/textures/audio files
