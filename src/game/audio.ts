@@ -9,6 +9,7 @@ export class AudioSys {
   private master: GainNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
   private ambientOn = false;
+  private echoIn: GainNode | null = null; // reverb-ish feedback-delay send
 
   /** Call from a user gesture. Safe to call repeatedly. */
   unlock() {
@@ -20,6 +21,21 @@ export class AudioSys {
         this.master = this.ctx.createGain();
         this.master.gain.value = 0.5;
         this.master.connect(this.ctx.destination);
+        // cheap spacious reverb: feedback delay network fed in parallel
+        this.echoIn = this.ctx.createGain();
+        this.echoIn.gain.value = 1;
+        const dly = this.ctx.createDelay(1);
+        dly.delayTime.value = 0.16;
+        const fb = this.ctx.createGain();
+        fb.gain.value = 0.34;
+        const damp = this.ctx.createBiquadFilter();
+        damp.type = 'lowpass';
+        damp.frequency.value = 1700;
+        const wet = this.ctx.createGain();
+        wet.gain.value = 0.3;
+        this.echoIn.connect(dly);
+        dly.connect(damp).connect(fb).connect(dly);
+        dly.connect(wet).connect(this.master);
         // shared 1s white-noise buffer
         const len = this.ctx.sampleRate;
         this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
@@ -47,6 +63,7 @@ export class AudioSys {
       g.gain.setValueAtTime(gain, t0);
       g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
       src.connect(f).connect(g).connect(this.master);
+      if (this.echoIn) g.connect(this.echoIn);
       src.start(t0);
       src.stop(t0 + dur + 0.05);
     } catch { /* ignore */ }
@@ -64,18 +81,34 @@ export class AudioSys {
       g.gain.setValueAtTime(gain, t0);
       g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
       o.connect(g).connect(this.master);
+      if (this.echoIn) g.connect(this.echoIn);
       o.start(t0);
       o.stop(t0 + dur + 0.05);
     } catch { /* ignore */ }
   }
 
   shootRifle() {
-    this.noise(0.16, 'highpass', 900, 300, 0.7);
-    this.tone('sine', 170, 42, 0.16, 0.8);
+    this.noise(0.05, 'highpass', 2500, 1200, 0.55); // crack transient
+    this.noise(0.16, 'highpass', 900, 300, 0.7); // body
+    this.tone('sine', 170, 42, 0.16, 0.85);
+    this.tone('square', 1300, 900, 0.04, 0.14, 0.1); // mechanism clack (pump)
   }
   shootBow() {
-    this.noise(0.09, 'bandpass', 900, 500, 0.35);
-    this.tone('triangle', 320, 110, 0.11, 0.4);
+    // string twang + arrow whoosh
+    this.tone('triangle', 240, 65, 0.17, 0.55);
+    this.noise(0.07, 'bandpass', 800, 400, 0.3);
+    this.noise(0.16, 'bandpass', 500, 2600, 0.16, 0.03);
+  }
+  arrowLoose(vol = 0.3) {
+    this.tone('triangle', 220, 80, 0.14, 0.4 * vol);
+    this.noise(0.12, 'bandpass', 600, 2000, 0.12 * vol, 0.02);
+  }
+  drawCreak() {
+    this.noise(0.09, 'bandpass', 500 + Math.random() * 500, 700, 0.07);
+  }
+  hitWall() {
+    this.noise(0.07, 'lowpass', 700, 250, 0.3);
+    this.tone('sine', 120, 70, 0.06, 0.25);
   }
   swing() {
     this.noise(0.16, 'bandpass', 500, 1600, 0.22);
@@ -93,11 +126,13 @@ export class AudioSys {
     this.noise(0.05, 'lowpass', 600, 200, 0.25);
   }
   headshot() {
+    this.noise(0.04, 'highpass', 3000, 2000, 0.45); // skull crack snap
     this.tone('square', 1350, 1200, 0.07, 0.3);
     this.tone('square', 2050, 1800, 0.09, 0.22, 0.05);
   }
   botDie() {
     this.tone('sawtooth', 230, 55, 0.28, 0.35);
+    this.tone('sine', 120, 45, 0.22, 0.4); // wet thump
     this.noise(0.18, 'lowpass', 500, 120, 0.3);
   }
   hurt() {

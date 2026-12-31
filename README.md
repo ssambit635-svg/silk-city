@@ -49,9 +49,13 @@ Buy pad is the glowing ring at the shrine steps. Health regenerates after
 **Phase 2:** from wave 3, some ashigaru march past you to strike the
 **shrine bell** (300 HP) — if it falls, the run ends. New bot kinds:
 fast fragile **runners** (wave 2+) and tank **brutes** (wave 4+, usually
-bell-hunters). Kills sometimes drop health/ammo pickups (brutes always
+bell-hunters), lunging katana **duelists** (wave 3+) and bow
+**archers** (wave 5+) who shoot arrows back at you from ~11 m.
+Kills sometimes drop health/ammo pickups (brutes always
 drop health). Bombs (F) explode with falloff damage. Bow quick-taps are
-weak — hold right-click to draw for full damage.
+weak — hold right-click to draw for full damage. The bow fires real
+arrows now: they arc with gravity, stick into walls, and the drawn
+bow visibly bends with your grip + draw hands on it.
 
 ## Layout
 
@@ -62,4 +66,5 @@ weak — hold right-click to draw for full damage.
 - `src/game/enemies.ts` — ashigaru bots + wave manager
 - `src/game/economy.ts` — points wallet + shop
 - `src/game/hud.ts`, `audio.ts`, `particles.ts`, `textures.ts`, `config.ts`
-- `test/` — headless logic suites (57 checks)
+- `src/game/arrows.ts` — physical arrows (gravity, wall/bot/player hits)
+- `test/` — headless logic suites (128 checks)

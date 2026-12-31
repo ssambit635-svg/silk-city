@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BOMB, CORE, PLAYER, PRICES, WAVE, blastDamage, rollDrop } from './config';
+import { BOMB, CORE, KINDS, PLAYER, PRICES, WAVE, blastDamage, rollDrop, waveConfig } from './config';
 import { buildArena, groundHeight, PLAYER_SPAWN, BUY_POINT, type ArenaData } from './map';
 import { Player, type InputState } from './player';
 import { WeaponSystem, WEAPONS, type WeaponId, type ShotTarget, type FireContext } from './weapons';
@@ -7,6 +7,7 @@ import { BotManager, type PlayerLike } from './enemies';
 import { Economy } from './economy';
 import { Particles, Tracers, Motes } from './particles';
 import { Pickups } from './pickups';
+import { ArrowManager } from './arrows';
 import { AudioSys } from './audio';
 import { Hud } from './hud';
 
@@ -46,6 +47,8 @@ export class Game {
   private tracers: Tracers;
   private motes: Motes;
   private pickups: Pickups;
+  private arrows: ArrowManager;
+  private creakT = 0; // bow-draw creak timer
   private audio = new AudioSys();
   private hud = new Hud();
 
@@ -123,6 +126,7 @@ export class Game {
     this.tracers = new Tracers(this.scene);
     this.motes = new Motes(this.scene);
     this.pickups = new Pickups(this.scene);
+    this.arrows = new ArrowManager(this.scene);
     const pl = this.player;
     this.playerLike = {
       pos: pl.pos,
@@ -337,6 +341,7 @@ export class Game {
     this.weapons.reset();
     this.bots.reset(this.scene);
     this.pickups.clear();
+    this.arrows.clear();
     for (const p of this.projectiles) this.scene.remove(p.mesh);
     this.projectiles = [];
     this.coreHp = CORE.maxHp;
@@ -568,15 +573,19 @@ export class Game {
         else if (id === 'bow') this.audio.shootBow();
         else this.audio.swing();
       },
+      onArrowFire: (from, dir, speed, mul) => {
+        this.arrows.firePlayer(from, dir, speed, mul);
+        this.audio.arrowLoose(0.8);
+      },
       onDryFire: () => this.audio.dryClick(),
       tracer: (from, to, color) => this.tracers.fire(from, to, color),
     };
   }
 
-  private onBotHit(id: number, headshot: boolean, point: THREE.Vector3, knock: THREE.Vector3, damageMul = 1) {
+  private onBotHit(id: number, headshot: boolean, point: THREE.Vector3, knock: THREE.Vector3, damageMul = 1, weaponId: WeaponId = this.weapons.current) {
     const bot = this.bots.findBot(id);
     if (!bot || !bot.alive) return;
-    const def = WEAPONS[this.weapons.current];
+    const def = WEAPONS[weaponId];
     const dmg = def.damage * (headshot ? def.headshotMul : 1) * damageMul;
     const died = bot.damage(dmg, knock);
     this.particles.burst(point, '#7d1a12', headshot ? 16 : 10, 2.2, 0.4, 7);
@@ -746,6 +755,16 @@ export class Game {
       this.hud.setAmmo(this.weapons.ammoText, WEAPONS[this.weapons.current].name);
     }
     this.hud.setReloading(this.weapons.reloadingNow);
+    // bow draw creaks while held
+    if (this.weapons.isDrawing) {
+      this.creakT -= dt;
+      if (this.creakT <= 0) {
+        this.audio.drawCreak();
+        this.creakT = 0.32;
+      }
+    } else {
+      this.creakT = 0;
+    }
     if (this.weapons.needsReload && !this.weapons.reloadingNow && this.weapons.current === 'rifle') {
       this.weapons.startReload();
     }
@@ -759,6 +778,43 @@ export class Game {
       dt, this.playerLike, this.arena.boxes, this.arena.circles,
       (dmg, fromPos) => this.damagePlayer(dmg, fromPos),
       (dmg) => this.onCoreHit(dmg),
+      (from, dir) => {
+        // enemy archer loose: physical arrow at the player
+        const cfg = waveConfig(this.wave);
+        const dmg = Math.round(cfg.damage * KINDS.archer.dmgMul);
+        this.arrows.fireEnemy(from, dir, 27, dmg);
+        const dist = from.distanceTo(this.player.pos);
+        this.audio.arrowLoose(Math.max(0.1, 1 - dist / 42));
+      },
+    );
+
+    // physical arrows (player bow + enemy archers): gravity, walls, hits
+    this.arrows.update(
+      dt,
+      this.buildTargets(),
+      this.arena.testWalls,
+      this.player.dead
+        ? null
+        : {
+            x: this.player.pos.x,
+            z: this.player.pos.z,
+            y0: this.player.pos.y + 0.25,
+            y1: this.player.pos.y + 1.65,
+            r: 0.42,
+          },
+      {
+        onBotHit: (arrow, targetId, hs, point) => {
+          const knock = arrow.vel.clone().normalize().multiplyScalar(2.6);
+          this.onBotHit(targetId, hs, point, knock, arrow.dmgMul, 'bow');
+        },
+        onWallHit: (_arrow, point) => {
+          this.audio.hitWall();
+          this.particles.burst(point, '#b8a888', 4, 0.9, 0.25, 2.5);
+        },
+        onPlayerHit: (arrow) => {
+          this.damagePlayer(arrow.damageAmt, arrow.fromPos);
+        },
+      },
     );
     this.hud.setWave(this.wave, this.bots.remaining, this.bots.remaining === 0 && this.intermissionT > 0 ? 'breather' : 'fight');
     // core "under attack" warning while a strike landed recently

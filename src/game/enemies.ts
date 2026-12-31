@@ -56,6 +56,8 @@ export class Bot {
   private flashT = 0;
   private deathT = 0;
   private struck = false;
+  private cycleT = Math.random() * 1.2; // archer: time until next draw begins
+  private windupT = 0; // archer: current draw progress
 
   private legL!: THREE.Group;
   private legR!: THREE.Group;
@@ -89,7 +91,9 @@ export class Bot {
     const woodMat = new THREE.MeshStandardMaterial({ color: '#5a4130', roughness: 0.9 });
     const steelMat = new THREE.MeshStandardMaterial({ color: '#aab3bb', roughness: 0.35, metalness: 0.7 });
     const ironMat = new THREE.MeshStandardMaterial({ color: '#4a4d55', roughness: 0.5, metalness: 0.6 });
-    this.bodyParts = [skin, torsoMat];
+    const torsoCol = new THREE.Color(def.torso);
+    torsoCol.offsetHSL((rnd() - 0.5) * 0.03, (rnd() - 0.5) * 0.08, (rnd() - 0.5) * 0.09);
+    this.bodyParts = [skin, new THREE.MeshStandardMaterial({ color: torsoCol, roughness: 0.9 })];
 
     const bx = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D) => {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
@@ -120,23 +124,44 @@ export class Bot {
       bx(0.34, 0.14, 0.4, ironMat, 0.38, 1.46, 0, this.group);
       bx(0.56, 0.3, 0.34, ironMat, 0, 1.05, 0, this.group); // breastplate
     }
-    if (kind === 'runner') {
-      bx(0.3, 0.1, 0.3, new THREE.MeshStandardMaterial({ color: '#8a2f22', roughness: 0.9 }), 0, 1.86, 0, this.group); // hachimaki band
-    }
-
-    // head + jingasa hat (brute wears an iron cap instead)
+    // head + headgear variant (straw jingasa / kabuto horns / hood; brute: iron cap)
     bx(0.29, 0.32, 0.29, skin, 0, 1.68, 0, this.group);
+    const gearRoll = rnd();
     if (kind === 'brute') {
       const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.22, 10), ironMat);
       cap.position.set(0, 1.9, 0);
       cap.castShadow = true;
       this.group.add(cap);
-    } else {
+    } else if (gearRoll < 0.5) {
       const hat = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.2, 12), strawMat);
       hat.position.set(0, 1.9, 0);
       hat.castShadow = true;
       this.group.add(hat);
-      bx(0.3, 0.09, 0.3, strawMat, 0, 1.82, 0, this.group);
+      bx(0.3, 0.09, 0.3, strawMat, 0, 1.82, 0, this.group); // hat brim band
+      if (kind === 'runner') {
+        bx(0.3, 0.1, 0.3, new THREE.MeshStandardMaterial({ color: '#8a2f22', roughness: 0.9 }), 0, 1.86, 0, this.group); // hachimaki band
+      }
+    } else if (gearRoll < 0.78) {
+      // kabuto: iron dome + golden horns
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.21, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), ironMat);
+      dome.position.set(0, 1.78, 0);
+      dome.castShadow = true;
+      this.group.add(dome);
+      const hornMat = new THREE.MeshStandardMaterial({ color: '#b08a3e', roughness: 0.4, metalness: 0.7 });
+      for (const sx of [-1, 1]) {
+        const horn = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.26, 6), hornMat);
+        horn.position.set(sx * 0.17, 1.98, 0);
+        horn.rotation.z = -sx * 0.55;
+        horn.castShadow = true;
+        this.group.add(horn);
+      }
+    } else {
+      // cloth hood
+      const hoodMat = new THREE.MeshStandardMaterial({ color: torsoCol.clone().offsetHSL(0, 0, -0.08), roughness: 1 });
+      const hood = new THREE.Mesh(new THREE.ConeGeometry(0.27, 0.42, 9), hoodMat);
+      hood.position.set(0, 1.84, -0.02);
+      hood.castShadow = true;
+      this.group.add(hood);
     }
 
     // arms (pivot at shoulder y=1.42)
@@ -151,11 +176,62 @@ export class Bot {
     this.armL = mkArm(-0.34);
     this.armR = mkArm(0.34);
 
-    // spear in right hand, angled forward
+    if (kind === 'duelist') {
+      // katana in right hand (blade forward)
+      const kat = new THREE.Group();
+      kat.position.set(0, -0.55, 0.05);
+      kat.rotation.x = Math.PI / 2 - 0.35;
+      this.armR.add(kat);
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.26, 7), woodMat);
+      handle.position.y = 0.05;
+      kat.add(handle);
+      const guard = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.018, 10), ironMat);
+      guard.position.y = 0.19;
+      kat.add(guard);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.78, 0.045), steelMat);
+      blade.position.y = 0.6;
+      blade.castShadow = true;
+      kat.add(blade);
+    } else if (kind === 'archer') {
+      // bow in left hand + quiver on the back
+      const bowG = new THREE.Group();
+      bowG.position.set(0, -0.55, 0.04);
+      this.armL.add(bowG);
+      const gripB = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.3, 0.045), woodMat);
+      bowG.add(gripB);
+      for (const sgn of [1, -1]) {
+        const limb1 = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.42, 0.026), woodMat);
+        limb1.position.set(0, sgn * 0.34, -0.05);
+        limb1.rotation.x = -sgn * 0.28;
+        bowG.add(limb1);
+        const limb2 = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.34, 0.022), woodMat);
+        limb2.position.set(0, sgn * 0.66, -0.13);
+        limb2.rotation.x = -sgn * 0.5;
+        bowG.add(limb2);
+      }
+      const str = new THREE.Mesh(new THREE.BoxGeometry(0.008, 1.28, 0.008), strawMat);
+      str.position.set(0, 0, 0.035);
+      bowG.add(str);
+      const quiver = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.085, 0.55, 8), woodMat);
+      quiver.position.set(0.1, 1.3, -0.24);
+      quiver.rotation.x = 0.35;
+      quiver.castShadow = true;
+      this.group.add(quiver);
+      for (let i = 0; i < 3; i++) {
+        const sh = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.4, 5), strawMat);
+        sh.position.set(0.06 + i * 0.04, 1.62, -0.3);
+        sh.rotation.x = 0.35;
+        this.group.add(sh);
+      }
+      this.armL.rotation.x = -1.15; // bow arm raised (constant while archer updates)
+    }
+
+    // spear in right hand (ashigaru / runner / brute)
     const spear = new THREE.Group();
     spear.position.set(0, -0.55, 0.05);
     spear.rotation.x = Math.PI / 2 - 0.42; // shaft points forward +Z, slight up-tilt
-    this.armR.add(spear);
+    if (kind !== 'duelist' && kind !== 'archer') this.armR.add(spear);
+    else spear.visible = false;
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.5, 6), woodMat);
     shaft.position.y = 0.5;
     shaft.castShadow = true;
@@ -197,6 +273,131 @@ export class Bot {
     return false;
   }
 
+  private updateArcher(
+    dt: number,
+    player: PlayerLike,
+    others: Bot[],
+    boxes: Box[],
+    circles: Circle[],
+    onShootArrow?: (from: THREE.Vector3, dir: THREE.Vector3) => void,
+  ) {
+    const def = KINDS.archer;
+    // enter state: walk through the gate gap to the inside waypoint first
+    const enter = this.state === 'enter';
+    const txp = enter ? this.gate.insideX : player.pos.x;
+    const tzp = enter ? this.gate.insideZ : player.pos.z;
+    const toPx = txp - this.pos.x;
+    const toPz = tzp - this.pos.z;
+    const dist = Math.hypot(toPx, toPz) || 0.001;
+    const dirX = toPx / dist;
+    const dirZ = toPz / dist;
+    if (enter && dist < 1.4) this.state = 'hunt';
+
+    // standoff movement: advance until comfortable range, back off if crowded
+    const want = 11;
+    let vx = 0, vz = 0;
+    if (enter || dist > want + 2) {
+      vx = dirX * this.speed;
+      vz = dirZ * this.speed;
+    } else if (dist < want - 3) {
+      vx = -dirX * this.speed * 0.6;
+      vz = -dirZ * this.speed * 0.6;
+    }
+
+    // separation velocity push (same as melee bots)
+    for (const o of others) {
+      if (o === this || !o.alive) continue;
+      const sx = this.pos.x - o.pos.x, sz = this.pos.z - o.pos.z;
+      const d2 = sx * sx + sz * sz;
+      if (d2 < BOT.separation * BOT.separation && d2 > 1e-6) {
+        const d = Math.sqrt(d2);
+        const push = ((BOT.separation - d) / d) * this.speed * 2.6;
+        vx += sx * push;
+        vz += sz * push;
+      }
+    }
+
+    // draw cycle: right arm pulls back during windup, then loose
+    this.cycleT -= dt;
+    if (!enter && this.cycleT <= 0) {
+      this.windupT += dt;
+      if (this.windupT >= def.windup) {
+        this.windupT = 0;
+        this.cycleT = 1.7 + Math.random() * 0.8;
+        if (onShootArrow && player.alive) {
+          const from = new THREE.Vector3(this.pos.x, this.pos.y + 1.45 * this.scale, this.pos.z);
+          const aimAt = new THREE.Vector3(
+            player.pos.x + (Math.random() - 0.5) * 0.5,
+            player.pos.y + 1.2,
+            player.pos.z + (Math.random() - 0.5) * 0.5,
+          );
+          const dir = aimAt.sub(from).normalize();
+          onShootArrow(from, dir);
+        }
+      }
+    }
+
+    // knockback decay + smooth velocity (same pipeline as melee bots)
+    this.knock.multiplyScalar(Math.max(0, 1 - dt * 7));
+    vx += this.knock.x;
+    vz += this.knock.z;
+    const kk = Math.min(1, dt * 6);
+    this.vel.x += (vx - this.vel.x) * kk;
+    this.vel.z += (vz - this.vel.z) * kk;
+    this.pos.x += this.vel.x * dt;
+    this.pos.z += this.vel.z * dt;
+
+    const p = { x: this.pos.x, z: this.pos.z };
+    collideCircle(p, BOT.radius, boxes, circles, !enter);
+    this.pos.x = p.x;
+    this.pos.z = p.z;
+
+    // hard positional separation
+    for (const o of others) {
+      if (o === this || !o.alive) continue;
+      const sx = this.pos.x - o.pos.x, sz = this.pos.z - o.pos.z;
+      const minD = BOT.radius * 2 * (this.scale + o.scale) * 0.5 + BOT.radius * 0.4;
+      const d2 = sx * sx + sz * sz;
+      if (d2 < minD * minD && d2 > 1e-9) {
+        const d = Math.sqrt(d2);
+        const push = (minD - d) / d;
+        this.pos.x += sx * push * 0.6;
+        this.pos.z += sz * push * 0.6;
+      }
+    }
+    this.pos.y = groundHeight(this.pos.x, this.pos.z);
+
+    // face the player (smooth)
+    const facingTarget = Math.atan2(toPx, toPz);
+    let d = facingTarget - this.yaw;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    this.yaw += d * Math.min(1, dt * 8);
+
+    const spd = Math.hypot(this.vel.x, this.vel.z);
+    this.walkPhase += dt * (2 + spd * 1.9);
+    const sw = Math.sin(this.walkPhase) * Math.min(1, spd / 2.5) * 0.55;
+    this.legL.rotation.x = sw;
+    this.legR.rotation.x = -sw;
+    const drawP = this.windupT > 0 ? Math.min(1, this.windupT / def.windup) : 0;
+    this.armR.rotation.x = -0.4 - drawP * 0.9; // draw arm pulls back
+    this.armL.rotation.x = -1.15; // bow arm raised toward player
+
+    // hit flash decay (shared with melee bots)
+    if (this.flashT > 0) {
+      this.flashT -= dt;
+      const e = Math.max(0, this.flashT / 0.14) * 1.6;
+      for (const m of this.bodyParts) {
+        m.emissive.setRGB(e, e * 0.12, e * 0.08);
+      }
+    } else {
+      for (const m of this.bodyParts) m.emissive.setRGB(0, 0, 0);
+    }
+
+    this.group.position.set(this.pos.x, this.pos.y + Math.abs(Math.sin(this.walkPhase)) * 0.035 * Math.min(1, spd / 2), this.pos.z);
+    this.group.rotation.y = this.yaw;
+  }
+
   update(
     dt: number,
     player: PlayerLike,
@@ -205,6 +406,7 @@ export class Bot {
     circles: Circle[],
     onPlayerHit: (dmg: number, fromPos: THREE.Vector3) => void,
     onCoreHit: (dmg: number) => void,
+    onShootArrow?: (from: THREE.Vector3, dir: THREE.Vector3) => void,
   ) {
     // dying animation: tip over, then sink away
     if (this.state === 'dying') {
@@ -221,6 +423,11 @@ export class Bot {
       return;
     }
     if (this.state === 'gone') return;
+
+    if (this.kind === 'archer') {
+      this.updateArcher(dt, player, others, boxes, circles, onShootArrow);
+      return;
+    }
 
     const def = KINDS[this.kind];
     // --- pick target point by state/mode ---
@@ -279,6 +486,13 @@ export class Bot {
           } else {
             onCoreHit(this.damageAmt);
           }
+        }
+        if (this.kind === 'duelist') {
+          // forward lunge through the strike
+          const lx = ox - this.pos.x, lz = oz - this.pos.z;
+          const ll = Math.hypot(lx, lz) || 1;
+          this.knock.x += (lx / ll) * 4.5;
+          this.knock.z += (lz / ll) * 4.5;
         }
       }
       if (this.attackT >= def.windup + BOT.recover) {
@@ -392,29 +606,32 @@ export class BotManager {
   static buildQueue(wave: number): BotKind[] {
     const cfg = waveConfig(wave);
     const q: BotKind[] = [];
-    // interleave runners evenly through the ashigaru stream
-    const ash = cfg.kinds.ashigaru;
-    const run = cfg.kinds.runner;
-    let runnersLeft = run;
-    for (let i = 0; i < ash; i++) {
-      q.push('ashigaru');
-      if (runnersLeft > 0 && (i + 1) * run >= ash * (run - runnersLeft + 1)) {
-        q.push('runner');
-        runnersLeft--;
+
+    // sprinkle a kind through the queue at even intervals (never duplicates)
+    const sprinkle = (kind: BotKind, count: number) => {
+      if (count <= 0 || q.length === 0) return;
+      for (let n = 0; n < count; n++) {
+        const at = Math.min(q.length, Math.floor(((n + 1) / (count + 1)) * q.length));
+        q.splice(at, 0, kind);
       }
-    }
-    while (runnersLeft > 0) { q.push('runner'); runnersLeft--; }
-    // brutes arrive mid-to-late wave, never first
+    };
+
+    for (let i = 0; i < cfg.kinds.ashigaru; i++) q.push('ashigaru');
+    sprinkle('runner', cfg.kinds.runner);
+    sprinkle('duelist', cfg.kinds.duelist);
+    sprinkle('archer', cfg.kinds.archer);
+    // brutes arrive late-wave, never first
     for (let b = 0; b < cfg.kinds.brute; b++) {
-      const at = Math.min(q.length, Math.floor(q.length * (0.55 + b * 0.2)));
+      const at = Math.min(q.length, Math.floor(q.length * (0.7 + b * 0.15)));
       q.splice(at, 0, 'brute');
     }
-    return q;
+    while (q.length < cfg.count) q.push('ashigaru');
+    return q.slice(0, cfg.count);
   }
 
   /** Objective assignment per kind/wave. Exported for tests. */
   static assignMode(kind: BotKind, wave: number, roll: number): BotMode {
-    if (kind === 'runner') return 'player';
+    if (kind === 'runner' || kind === 'archer') return 'player';
     if (kind === 'brute') return roll < 0.7 ? 'core' : 'player';
     if (wave >= 3) return roll < 0.4 ? 'core' : 'player';
     return 'player';
@@ -446,6 +663,7 @@ export class BotManager {
     circles: Circle[],
     onPlayerHit: (dmg: number, fromPos: THREE.Vector3) => void,
     onCoreHit: (dmg: number) => void,
+    onShootArrow?: (from: THREE.Vector3, dir: THREE.Vector3) => void,
   ) {
     // spawning
     if (this.active && this.queue.length > 0 && this.aliveCount < WAVE.maxAlive) {
@@ -472,7 +690,7 @@ export class BotManager {
     }
 
     for (const b of this.bots) {
-      if (b.state !== 'gone') b.update(dt, player, this.bots, boxes, circles, onPlayerHit, onCoreHit);
+      if (b.state !== 'gone') b.update(dt, player, this.bots, boxes, circles, onPlayerHit, onCoreHit, onShootArrow);
     }
     // prune fully gone
     if (this.bots.some((b) => b.state === 'gone')) {

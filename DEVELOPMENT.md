@@ -94,6 +94,33 @@ playtests one build.
 - Phase 2: bell-defense readability (do core-runners read clearly?),
   brute size/presence, ADS/draw feel, bomb juice, music loudness
 
+### Phase 3 (owner feedback: boring enemies, weak SFX, bow draw)
+
+- **Two new enemy kinds**: katana **duelists** (wave 3+, fast windup,
+  forward lunge through every strike) and bow **archers** (wave 5+,
+  keep ~11 m standoff and loose real arrows at the player). Headgear
+  variants (straw jingasa / kabuto horns / cloth hood) + per-bot torso
+  colour jitter so the horde stops looking cloned.
+- **Real bow animation + projectile arrows**: the viewmodel bow now
+  has segmented 3-joint limbs that bend with draw charge, a string
+  that pulls back to the nock point, visible grip + draw hands with
+  sleeves, and a nocked arrow. Loosing spawns a physical arrow
+  (`arrows.ts`): gravity arc, substepped wall/bot collision, sticks
+  into walls/ground. Enemy archers fire the same projectiles at you.
+- **Real-model drop-in**: `public/models/bow.glb` (e.g. a Sketchfab
+  bow downloaded by the owner) auto-loads, auto-fits to 1.35 m and
+  replaces the procedural bow; procedural stays as fallback.
+- **Audio upgrade**: feedback-delay echo send on the master bus,
+  rifle crack + body + pump clack, bow twang + whoosh, arrow loose,
+  draw creak while holding, wall-hit thock, headshot skull-crack.
+- Tests: +33 checks (composition v3/queue/mode tables, duelist lunge,
+  archer standoff + aimed shots, arrow gravity/wall/bot/player
+  physics, projectile-vs-hitscan weapon paths). 128/128 pass.
+
+- Phase 3 playtest: bow draw animation feel (limbs bend? hands read?),
+  arrow arc/drop at range, duelist lunge readability, archer arrows
+  fairness (speed 27 m/s, ~12 dmg), echo/reverb loudness.
+
 ## Scope guardrails
 
 - No open world, no streaming, no external models/textures/audio files

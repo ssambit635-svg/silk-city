@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { bowDrawMul } from './config';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { bowArrowSpeed, bowDrawMul, limbBendRad } from './config';
 import type { Box } from './map';
 import { glowTexture } from './textures';
 
@@ -8,6 +9,8 @@ import { glowTexture } from './textures';
  * Hitscan ray math is pure (ray-sphere / ray-AABB) so combat is unit-tested
  * headless. Viewmodels are primitive-built groups parented to the camera.
  */
+
+const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
 export type WeaponId = 'bow' | 'rifle' | 'katana';
 
@@ -149,6 +152,8 @@ export interface FireContext {
   tracer(from: THREE.Vector3, to: THREE.Vector3, color: string): void;
   /** ADS spread multiplier (1 = hip fire). */
   adsMul?: number;
+  /** Bow only: spawn a physical arrow projectile (Game provides ArrowManager). */
+  onArrowFire?(from: THREE.Vector3, dir: THREE.Vector3, speed: number, damageMul: number): void;
 }
 
 export class WeaponSystem {
@@ -169,6 +174,17 @@ export class WeaponSystem {
   drawing = false; // bow RMB draw in progress
   drawCharge = 0; // 0..1
   adsBlend = 0; // 0 hip .. 1 aimed (rifle ADS / bow draw zoom)
+
+  private bowParts: {
+    root: THREE.Group;
+    upperJoints: THREE.Group[];
+    lowerJoints: THREE.Group[];
+    stringTop: THREE.Mesh;
+    stringBot: THREE.Mesh;
+    arrow: THREE.Group;
+    drawHand: THREE.Group;
+  } | null = null;
+  private customBow: THREE.Group | null = null;
 
   private rig = new THREE.Group();
   private models: Record<WeaponId, THREE.Group> = {} as Record<WeaponId, THREE.Group>;
@@ -197,6 +213,7 @@ export class WeaponSystem {
     camera.add(this.flashLight);
 
     this.showOnly('bow');
+    this.tryLoadCustomBow();
   }
 
   private mat(color: string, roughness = 0.8, metalness = 0) {
@@ -212,24 +229,186 @@ export class WeaponSystem {
   private buildBow(): THREE.Group {
     const g = new THREE.Group();
     const wood = this.mat('#6b4a2e', 0.85);
-    // yumi: asymmetric tall bow, grip below centre
-    this.bx(0.045, 0.42, 0.05, wood, 0, -0.05, 0, g); // grip section
-    const up = this.bx(0.035, 0.95, 0.035, wood, 0, 0.62, -0.06, g);
-    up.rotation.x = 0.1;
-    const lo = this.bx(0.035, 0.55, 0.035, wood, 0, -0.55, -0.03, g);
-    lo.rotation.x = -0.06;
-    this.bx(0.012, 1.82, 0.012, this.mat('#d8cdb4', 0.6), 0, 0.12, 0.05, g); // string
-    this.bx(0.03, 0.09, 0.24, wood, 0, 0.02, -0.14, g); // arrow shaft
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.07, 6), this.mat('#9aa2ab', 0.35, 0.8));
-    tip.rotation.x = -Math.PI / 2;
-    tip.position.set(0, 0.02, -0.29);
-    g.add(tip);
-    g.rotation.z = 0.06;
+    const darkWood = this.mat('#4a3220', 0.85);
+    const skin = this.mat('#c98d5f', 0.75);
+    const wrap = this.mat('#7a2e22', 0.9);
+    const sleeve = this.mat('#33415e', 0.95);
+
+    const root = new THREE.Group();
+    root.position.set(-0.14, 0.02, -0.12);
+    root.rotation.z = 0.05;
+    g.add(root);
+
+    // grip + cord wrap
+    this.bx(0.05, 0.36, 0.055, darkWood, 0, 0, 0, root);
+    for (const y of [-0.1, 0, 0.1]) this.bx(0.058, 0.035, 0.062, wrap, 0, y, 0, root);
+
+    // segmented limbs (3 chained joints each; upper longer — yumi asymmetry)
+    const mkLimb = (up: boolean) => {
+      const joints: THREE.Group[] = [];
+      const segLen = up ? 0.34 : 0.26;
+      let parent: THREE.Object3D = root;
+      let y = up ? 0.16 : -0.16;
+      for (let i = 0; i < 3; i++) {
+        const joint = new THREE.Group();
+        joint.position.set(0, y, 0);
+        parent.add(joint);
+        this.bx(0.04 - i * 0.006, segLen, 0.03, wood, 0, (up ? 1 : -1) * segLen / 2, 0, joint);
+        joints.push(joint);
+        parent = joint;
+        y = up ? segLen : -segLen;
+      }
+      return joints;
+    };
+    const upperJoints = mkLimb(true);
+    const lowerJoints = mkLimb(false);
+
+    // string halves (unit cylinders, posed per-frame)
+    const stringMat = this.mat('#d8cdb4', 0.7);
+    const stringTop = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 1, 5), stringMat);
+    const stringBot = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 1, 5), stringMat);
+    root.add(stringTop, stringBot);
+
+    // nocked arrow (shaft along Z, head cone at front, fletching at back)
+    const arrow = new THREE.Group();
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.8, 6), this.mat('#b59a6a', 0.7));
+    shaft.rotation.x = Math.PI / 2;
+    arrow.add(shaft);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.09, 6), this.mat('#9aa2ab', 0.3, 0.85));
+    head.rotation.x = -Math.PI / 2;
+    head.position.z = -0.44;
+    arrow.add(head);
+    const fletchMat = this.mat('#c62f22', 0.8);
+    for (const rz of [0, Math.PI / 2]) {
+      const f = this.bx(0.055, 0.002, 0.14, fletchMat, 0, 0, 0.32, arrow);
+      f.rotation.z = rz;
+    }
     const muzzle = new THREE.Object3D();
-    muzzle.position.set(0, 0.02, -0.35);
-    g.add(muzzle);
+    muzzle.position.set(0, 0, -0.45);
+    arrow.add(muzzle);
     this.muzzles.bow = muzzle;
+    root.add(arrow);
+
+    // ---- hands + sleeves ----
+    const sleeveCyl = (from: THREE.Vector3, dir: THREE.Vector3, len: number, r: number, mat: THREE.Material, parent: THREE.Object3D) => {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.82, r, len, 8), mat);
+      m.position.copy(from).addScaledVector(dir, len / 2);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+      parent.add(m);
+      return m;
+    };
+
+    // bow (left) hand: palm behind grip, fingers curling around the front
+    const bowHand = new THREE.Group();
+    bowHand.position.set(0.01, 0, 0.05);
+    root.add(bowHand);
+    this.bx(0.085, 0.13, 0.045, skin, 0, 0, 0.015, bowHand); // palm
+    for (let i = 0; i < 4; i++) {
+      const fy = 0.048 - i * 0.033;
+      const f1 = this.bx(0.026, 0.028, 0.085, skin, -0.012, fy, -0.035, bowHand);
+      f1.rotation.x = 0.55; // curl around grip front
+      const f2 = this.bx(0.024, 0.024, 0.06, skin, -0.012, fy + 0.01, -0.075, bowHand);
+      f2.rotation.x = 1.25;
+    }
+    const thumbB = this.bx(0.026, 0.075, 0.028, skin, 0.045, 0.03, -0.01, bowHand);
+    thumbB.rotation.z = -0.5;
+    sleeveCyl(V3(0.02, -0.03, 0.04), V3(0.45, -0.5, 0.75), 0.4, 0.055, sleeve, bowHand); // forearm to camera
+
+    // draw (right) hand: hooked on the string at the nock point; posed per-frame
+    const drawHand = new THREE.Group();
+    root.add(drawHand);
+    this.bx(0.08, 0.105, 0.04, skin, 0.055, -0.035, 0.025, drawHand); // palm back
+    for (let i = 0; i < 3; i++) {
+      const fy = -0.045 + i * 0.035;
+      const fg = this.bx(0.022, 0.07, 0.024, skin, -0.005, fy, 0, drawHand);
+      fg.rotation.x = 0.35; // hooked curled fingers on the string
+      const fg2 = this.bx(0.02, 0.05, 0.022, skin, -0.005, fy - 0.045, -0.028, drawHand);
+      fg2.rotation.x = 1.1;
+    }
+    const thumbD = this.bx(0.024, 0.06, 0.026, skin, 0.035, 0.045, -0.005, drawHand);
+    thumbD.rotation.z = 0.6;
+    sleeveCyl(V3(0.06, -0.05, 0.03), V3(0.4, -0.45, 0.8), 0.42, 0.052, sleeve, drawHand);
+
+    this.bowParts = { root, upperJoints, lowerJoints, stringTop, stringBot, arrow, drawHand };
+    g.rotation.z = 0.04;
     return g;
+  }
+
+  private aimString(mesh: THREE.Mesh, from: THREE.Vector3, to: THREE.Vector3) {
+    const dir = new THREE.Vector3().subVectors(to, from);
+    const len = Math.max(dir.length(), 0.001);
+    mesh.position.copy(from).addScaledVector(dir, 0.5);
+    mesh.scale.set(1, len, 1);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  }
+
+  /** Pose limbs/string/arrow/draw-hand from draw charge (called every frame). */
+  private updateBowPose() {
+    const bp = this.bowParts;
+    if (!bp || this.customBow) return;
+    const bend = 0.05 + limbBendRad(this.drawCharge);
+    const weights = [0.42, 0.34, 0.24];
+    bp.upperJoints.forEach((j, i) => { j.rotation.x = bend * weights[i]; });
+    bp.lowerJoints.forEach((j, i) => { j.rotation.x = -bend * weights[i]; });
+
+    // forward-kinematics tips in bow-root space
+    const tip = (up: boolean) => {
+      const segLen = up ? 0.34 : 0.26;
+      const sgn = up ? 1 : -1;
+      let y = up ? 0.16 : -0.16;
+      let z = 0;
+      let cum = 0;
+      for (let i = 0; i < 3; i++) {
+        cum += bend * weights[i];
+        y += sgn * Math.cos(cum) * segLen;
+        z += Math.sin(cum) * segLen;
+      }
+      return new THREE.Vector3(0, y, z);
+    };
+    const tipTop = tip(true);
+    const tipBot = tip(false);
+    const nockZ = tipTop.z + 0.02 + this.drawCharge * 0.2;
+    const nock = new THREE.Vector3(-0.04, 0.02, nockZ);
+    this.aimString(bp.stringTop, tipTop, nock);
+    this.aimString(bp.stringBot, tipBot, nock);
+
+    // arrow sits on the string: back end (fletching) at the nock
+    bp.arrow.position.set(-0.04, 0.02, nockZ - 0.4);
+    bp.arrow.visible = true;
+    // draw hand rides the nock point
+    bp.drawHand.position.copy(nock).add(new THREE.Vector3(0.01, -0.01, 0.02));
+  }
+
+  /**
+   * Optional real bow model: if the owner drops a GLB at /models/bow.glb
+   * (e.g. downloaded from Sketchfab), it replaces the procedural bow with
+   * auto-fit scale/centering. Any failure keeps the procedural bow.
+   */
+  private tryLoadCustomBow() {
+    try {
+      const loader = new GLTFLoader();
+      loader.load('/models/bow.glb', (gltf) => {
+        try {
+          const model = gltf.scene;
+          const bbox = new THREE.Box3().setFromObject(model);
+          const size = bbox.getSize(new THREE.Vector3());
+          const center = bbox.getCenter(new THREE.Vector3());
+          const s = 1.35 / Math.max(size.y, 0.001);
+          model.scale.setScalar(s);
+          const inner = new THREE.Group();
+          inner.position.set(-center.x * s, -center.y * s, -center.z * s);
+          inner.add(model);
+          const holder = new THREE.Group();
+          holder.position.set(-0.14, 0.02, -0.12);
+          holder.rotation.z = 0.05;
+          holder.add(inner);
+          model.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = false; o.receiveShadow = false; } });
+          this.customBow = holder;
+          this.rig.add(holder);
+          this.showOnly(this.current);
+        } catch { /* keep procedural bow */ }
+      }, undefined, () => { /* no custom model file — procedural bow stays */ });
+    } catch { /* ignore */ }
   }
 
   private buildRifle(): THREE.Group {
@@ -281,7 +460,8 @@ export class WeaponSystem {
 
   private showOnly(id: WeaponId) {
     this.current = id;
-    for (const [k, g] of Object.entries(this.models)) g.visible = k === id;
+    for (const [k, g] of Object.entries(this.models)) g.visible = k === id && !(k === 'bow' && this.customBow);
+    if (this.customBow) this.customBow.visible = id === 'bow';
     this.flash.visible = id !== 'katana';
   }
 
@@ -368,6 +548,17 @@ export class WeaponSystem {
     }
     this.cooldown = def.cooldown;
 
+    // bow with a projectile system available: loose a real arrow
+    if (this.current === 'bow' && ctx.onArrowFire) {
+      const charge = this.drawing ? this.drawCharge : 0;
+      ctx.onShootSound('bow');
+      this.recoil = 0.45;
+      ctx.onArrowFire(ctx.muzzleWorld, ctx.dir, bowArrowSpeed(charge), bowDrawMul(charge));
+      this.drawing = false;
+      this.drawCharge = 0;
+      return true;
+    }
+
     const adsMul = ctx.adsMul ?? 1;
     const spread = this.current === 'rifle' ? 0.0075 * adsMul : 0.002;
     const dir = ctx.dir.clone();
@@ -444,8 +635,8 @@ export class WeaponSystem {
       rifle.rotation.x = this.recoil * 0.14 + (this.reloading > 0 ? 0.55 : 0);
       rifle.position.y = this.reloading > 0 ? -0.06 : 0;
     } else if (this.current === 'bow') {
-      bow.rotation.x = this.recoil * 0.06 - this.drawCharge * 0.05;
-      bow.position.z = this.drawCharge * 0.05; // string pull toward the archer
+      bow.rotation.x = this.recoil * 0.06;
+      this.updateBowPose();
     } else if (this.current === 'katana') {
       if (this.swingT > 0) {
         this.swingT += dt;

@@ -18,7 +18,7 @@ const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
   const w4 = waveConfig(4);
   check('wave4 introduces brute', w4.kinds.brute >= 1, JSON.stringify(w4.kinds));
   const w5 = waveConfig(5);
-  const sum = w5.kinds.ashigaru + w5.kinds.runner + w5.kinds.brute;
+  const sum = w5.kinds.ashigaru + w5.kinds.runner + w5.kinds.brute + w5.kinds.duelist + w5.kinds.archer;
   check('wave5 composition sums to total', sum === w5.count && w5.count === 21, `sum=${sum} count=${w5.count}`);
 }
 
