@@ -339,7 +339,7 @@ export function buildProps(
   const pushTree = (x: number, z: number) => {
     const y = heights.heightAt(x, z);
     const moist = heights.moistureAt(x, z);
-    const s = 0.7 + rnd() * 0.7;
+    const s = 0.95 + rnd() * 0.65; // big trees: authored ~8–11 m × 0.95–1.6
     // Three LOD bands by distance from the valley centre (outer chunks use
     // player-distance bands — see chunks.ts).
     const distC = Math.hypot(x, z);

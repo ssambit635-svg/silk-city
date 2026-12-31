@@ -347,7 +347,7 @@ export class ChunkManager {
     const rnd = mulberry32(chunkSeed(cx, cz));
     const trees: TreeSpot[] = [];
     let attempts = 0;
-    while (trees.length < 110 && attempts++ < 420) {
+    while (trees.length < 140 && attempts++ < 560) {
       const x = originX + rnd() * size;
       const z = originZ + rnd() * size;
       const h = this.heights.heightAt(x, z);
@@ -365,7 +365,7 @@ export class ChunkManager {
           : 'blossom';
       trees.push({
         x, z, y: h - 0.06, yaw: rnd() * Math.PI * 2,
-        s: 0.7 + rnd() * 0.7, kind, v: Math.floor(rnd() * 3),
+        s: 0.95 + rnd() * 0.65, kind, v: Math.floor(rnd() * 3),
       });
     }
 

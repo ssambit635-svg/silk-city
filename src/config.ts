@@ -55,7 +55,7 @@ export const CONFIG = {
   },
   props: {
     trees: 2200,
-    rocks: 280,
+    rocks: 340,
     shrubs: 650, // bushes at the mountain base / forest edge
     berryShrubs: 130, // red-berry bushes near the valley floor
     treeLineH: 95, // above this height: bare rock, no trees
@@ -77,7 +77,7 @@ export const CONFIG = {
     // straw-yellow tips over olive bases, instanced tufts pooled around the
     // player. Density is full inside denseRadius and thins (shader fade) to
     // zero at radius; far tufts recycle behind the player as they travel.
-    count: 7200, // instanced tufts in the pool around the player
+    count: 12000, // instanced tufts (density raised; tuft geometry/shader unchanged)
     bladesPerTuft: 9, // curved blades per tuft (spec 7–12)
     radius: 62, // metres; grass density reaches zero here
     denseRadius: 25, // full density inside this; thins smoothly to radius
@@ -90,17 +90,18 @@ export const CONFIG = {
   },
   veg: {
     // Realistic vegetation rebuild (src/world/trees|grass|rocks).
-    blossomClustersFull: 400, // crossed blossom cards per full tree (spec 300–900)
-    blossomClustersMid: 130,
-    weepingStrandsFull: 64, // hanging flower strands per weeping tree (spec 40–80)
-    weepingStrandsMid: 38,
-    pineRingsFull: 16, // drooping needle-card rings (spec 14–18)
-    pineRingsMid: 9,
+    // Trees are solid 3D geometry (foliage puffs on tube limbs — no cards):
+    blossomPuffsFull: 72, // 3D blossom puffs per full tree (sparse at crown rim)
+    blossomPuffsMid: 44,
+    weepingStrandsFull: 56, // hanging 3D strand-puff chains (spec 40–80 strands)
+    weepingStrandsMid: 34,
+    pineTiersFull: 9, // flattened 3D tier puffs stacked up the trunk
+    pineTiersMid: 6,
     grassHeightMin: 0.55, // metres, shortest blade in a tuft
     grassHeightMax: 1.15, // metres, tallest blade in a tuft
     wildflowerEvery: 12, // ~1 flowering sprig per this many tufts
     treeFullM: 60, // player-distance tree LOD: full detail inside this (chunks)
-    treeMidM: 150, // simplified crown to here; billboards beyond
+    treeMidM: 150, // simplified 3D crown to here; coarse puffs beyond
   },
   flowers: {
     clumps: 90, // flower patches scattered on grassland (static, island-wide)

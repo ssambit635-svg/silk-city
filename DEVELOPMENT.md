@@ -379,6 +379,53 @@ recycles around a travelled focus; outer chunks at the south focus:
 36 loaded / 7,056 instances / 205 chunk tree meshes. `tsc --noEmit`
 clean, `npm run build` passes.
 
+## Phase 1.12 — solid 3D trees (cards removed), denser world
+
+User feedback on Phase 1.11: the card-based trees read as glitchy flat
+quads up close (screenshot of a weeping tree: solid green squares, thin
+confetti strands), the world felt sparse, and trees should be bigger.
+The grass was explicitly approved and frozen.
+
+**Asset note**: no 3D asset file actually arrived — the uploads folder
+contained only PNG screenshots, and the vendored kit's `model()` map has
+no tree slug. So instead of an external asset, all card trees were
+removed and replaced with **solid 3D procedural trees** (below). If a
+real GLB is uploaded later, it drops into `src/world/trees/index.ts` at
+the builder functions without touching scatter/LOD code.
+
+- **Trees rebuilt as pure 3D geometry** (canvas card textures, silhouette
+  billboards and alpha-tested shadow hacks deleted):
+  - Limbs: tapered bent tubes, 3 levels, kit `pine_bark` scan (unchanged).
+  - Canopy: noise-displaced icosahedron puffs (detail-1 for full LOD,
+    detail-0 for mid/far) with per-vertex shading — blossom clusters
+    (72 puffs, white→pale-pink, darker pink cores, sparse rim, ~8k tris),
+    weeping crown puffs (green) + 56 hanging chains of elongated purple
+    3D puffs (#c58ae0→#8a4fc4), pine tier puffs (9 flattened tiers +
+    drooping ring puffs, ~2k tris). Far LOD = coarse solid puffs on a
+    simple skeleton (no billboard cards anywhere).
+  - One shared vertex-coloured foliage material (height-weighted wind
+    sway retained), groups [bark, foliage] for every kind.
+  - **Bigger**: authored heights blossom ~9.6 m, pine 10.2 m, weeping
+    canopy ~12 m wide; instance scale raised to 0.95–1.6 in both central
+    props and chunks (heroes to ~16 m).
+- **Denser world**: chunk trees 110→140 per chunk; `props.rocks`
+  280→340. (Central `props.trees` was already 2200; bigger solid canopies
+  fill the view now.)
+- **Grass untouched** per instruction — same tuft geometry, shader,
+  placement and fade. Only the pool count rose 7200→12000 for density;
+  wildflowers auto-scale with the 1-per-12 rule (600→1000 instances).
+
+Verified headless (27/27, expectations updated): all kinds × LODs are
+2-group finite geometry (blossom full 24.1k verts, weeping full 27.0k,
+pine full 6.1k, pine far 426); tuft geometry identical (162 verts,
+maxY 0.95 m); grass pool 12,000 tufts recycles around a travelled focus;
+36 outer chunks / 8,189 instances at the south focus. `tsc` clean,
+`npm run build` passes.
+
+Pending browser check: new canopy look at phone size, and fps/draw calls
+with the denser scene (overlay) — if Android struggles, first lever is
+central full-band radius (300 m), not the grass the user froze.
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water
