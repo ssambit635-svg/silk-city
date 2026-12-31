@@ -81,9 +81,10 @@ function trimClipStart(clip: THREE.AnimationClip, frac: number): THREE.Animation
       keepTimes.push(0);
       for (let k = 0; k < stride; k++) keepValues.push(values[k] ?? 0);
     }
-    const Ctor = track.constructor as new (times: number[], values: number[]) => THREE.KeyframeTrack;
-    const nt = new Ctor(keepTimes, keepValues);
-    nt.name = track.name;
+    // KeyframeTrack ctor is (name, times, values) — passing (times, values)
+    // leaves values undefined and breaks the mixer/normalisation.
+    const Ctor = track.constructor as new (name: string, times: number[], values: number[]) => THREE.KeyframeTrack;
+    const nt = new Ctor(track.name, keepTimes, keepValues);
     nt.setInterpolation(track.getInterpolation());
     return nt;
   });
@@ -101,6 +102,12 @@ export class MixamoCharacter {
   hipsBone: THREE.Bone | null = null;
   stateLabel = 'idle';
   lookTarget: THREE.Vector3 | null = null;
+  /** Wrapper scale: world metres per wrapper-space unit (leg lengths live there). */
+  worldScale = 1;
+  /** Ankle-bone height above the sole in world metres (measured at bind). */
+  ankleHeight = 0.12;
+  /** Measured in-place clip speeds in m/s at playback rate 1 (fallback: CONFIG). */
+  clipSpeeds = new Map<AnimState, number>();
 
   private model: THREE.Group | null = null;
   private mixer: THREE.AnimationMixer | null = null;
@@ -188,6 +195,11 @@ export class MixamoCharacter {
       return false;
     }
     this.hipsBone = hips;
+    // Bind hip height in the hips bone's PARENT space (this GLB's skeleton
+    // is in cm under an 0.01-scaled FBX_Root). FBX hip position tracks live
+    // in that same parent space, so clip normalisation must use this value
+    // — wrapper/world-space metres here put the character 100x underground.
+    const hipsBindPos = hips.position.clone();
 
     // alignment: face the toe direction toward +z, scale to modelHeight
     model.updateMatrixWorld(true);
@@ -204,6 +216,7 @@ export class MixamoCharacter {
     const box = new THREE.Box3().setFromObject(model);
     const modelHeight = Math.max(box.max.y - box.min.y, 0.01);
     const scale = CONFIG.mixamo.modelHeight / modelHeight;
+    this.worldScale = scale;
 
     const inner = new THREE.Group();
     inner.rotation.y = -Math.atan2(fwd.x, fwd.z);
@@ -220,11 +233,20 @@ export class MixamoCharacter {
       }
     });
 
-    // rest hip height in model units (for FBX cm->m hip track scaling)
+    // Measure rest geometry in wrapper ("inner") space. Bone .position
+    // values are cm (skeleton-internal), wrapper-space coords are metres —
+    // leg lengths / ankle height / foot rest orientations are taken here so
+    // the IK in player.ts works in one consistent space.
     const dummy = new THREE.Group();
     dummy.add(inner);
     dummy.updateMatrixWorld(true);
-    const hipsLocalY = inner.worldToLocal(hips.getWorldPosition(new THREE.Vector3())).y;
+    this.ankleHeight = footL.getWorldPosition(new THREE.Vector3()).y;
+    const toInner = (b: THREE.Bone) => inner.worldToLocal(b.getWorldPosition(new THREE.Vector3()));
+    this.legLen1 = toInner(legL).distanceTo(toInner(shinL));
+    this.legLen2 = toInner(shinL).distanceTo(toInner(footL));
+    const innerQ = inner.getWorldQuaternion(new THREE.Quaternion()).invert();
+    const restQL = innerQ.clone().multiply(footL.getWorldQuaternion(new THREE.Quaternion()));
+    const restQR = innerQ.clone().multiply(footR.getWorldQuaternion(new THREE.Quaternion()));
 
     // blink morphs?
     model.traverse((o) => {
@@ -237,7 +259,7 @@ export class MixamoCharacter {
       }
     });
     if (!this.blinkMorphs.length && head) {
-      this.addEyelids(head, inner, modelHeight);
+      this.addEyelids(head, inner, modelHeight, fwd);
     }
     dummy.remove(inner);
     if (head) head.getWorldPosition(this.headWorldPrev);
@@ -246,6 +268,7 @@ export class MixamoCharacter {
     const mkFoot = (
       side: 1 | -1,
       leg: THREE.Bone, shin: THREE.Bone, foot: THREE.Bone,
+      restQ: THREE.Quaternion,
     ): FootRig => ({
       side, leg, shin, foot,
       thighDir: shin.position.clone().normalize(),
@@ -262,10 +285,13 @@ export class MixamoCharacter {
       actualWorld: new THREE.Vector3(),
       pitch: 0, roll: 0, yawOff: 0, isStance: true,
       preLegQ: new THREE.Quaternion(), preShinQ: new THREE.Quaternion(), preFootQ: new THREE.Quaternion(),
+      prevFootPos: foot.getWorldPosition(new THREE.Vector3()),
+      hasPrev: false,
+      stanceLock: false,
+      clearMin: Infinity,
+      footRestQ: restQ,
     });
-    this.feet = [mkFoot(1, legL, shinL, footL), mkFoot(-1, legR, shinR, footR)];
-    this.legLen1 = shinL.position.length();
-    this.legLen2 = footL.position.length();
+    this.feet = [mkFoot(1, legL, shinL, footL, restQL), mkFoot(-1, legR, shinR, footR, restQR)];
 
     const mixer = new THREE.AnimationMixer(model);
     this.mixer = mixer;
@@ -324,7 +350,7 @@ export class MixamoCharacter {
       if (renamed) console.log(`[mixamo] renamed ${renamed} model nodes to match FBX track names`);
     }
     for (const { state, clip: rawClip, loop, base } of loadedClips) {
-      const clip = this.normalizeClip(state === 'idle' ? trimClipStart(rawClip, CONFIG.mixamo.idleTrimStart) : rawClip, hipsLocalY);
+      const clip = this.normalizeClip(state === 'idle' ? trimClipStart(rawClip, CONFIG.mixamo.idleTrimStart) : rawClip, hipsBindPos);
       const action = mixer.clipAction(clip);
       if (loop) action.setLoop(loop, Infinity);
       action.clampWhenFinished = state === 'jump';
@@ -339,6 +365,15 @@ export class MixamoCharacter {
     if (!this.actions.has('run') && this.actions.has('sprint')) {
       this.actions.set('run', mixer.clipAction(this.actions.get('sprint')!.getClip()));
     }
+    // Measure true in-place speeds of the locomotion clips for stride-matched
+    // playback rates (CONFIG nominals remain the fallback).
+    for (const st of ['walk', 'run', 'sprint'] as AnimState[]) {
+      const measured = this.measureClipSpeed(st, footL, footR);
+      if (measured !== null) this.clipSpeeds.set(st, measured);
+    }
+    if (this.clipSpeeds.size) {
+      console.log(`[mixamo] measured clip speeds (m/s): ${[...this.clipSpeeds.entries()].map(([k, v]) => `${k}=${v.toFixed(2)}`).join(', ')}`);
+    }
     this.setState(this.actions.has('idle') ? 'idle' : [...this.actions.keys()][0], 0);
     console.log(
       `[mixamo] character ready: height ${(modelHeight * scale).toFixed(2)}m, states: ${[...this.actions.keys()].join(', ')}, ` +
@@ -347,25 +382,90 @@ export class MixamoCharacter {
     return true;
   }
 
-  /** Scale the hips position track (FBX cm vs GLB m) to the skeleton's rest height. */
-  private normalizeClip(clip: THREE.AnimationClip, restHipY: number): THREE.AnimationClip {
+  /**
+   * Normalise the hips position track for THIS skeleton:
+   *  - Units: track values and the bind hips position share hips-parent
+   *    space (cm here — FBX_Root carries the 0.01 m scale). Rescale ONLY on
+   *    a gross (~4x+) median-height mismatch (metres-vs-cm exporter diff);
+   *    pose differences (crouch, jump arc) must pass through untouched,
+   *    otherwise feet float or bury.
+   *  - Root travel: these FBX clips carry forward travel in hips XZ
+   *    (foot zRange 1.3-2.9 m per loop — NOT truly in-place). Movement is
+   *    owned by game code, so pin XZ to the bind spot; Y (bob / crouch /
+   *    jump arc) is authored and kept.
+   */
+  private normalizeClip(clip: THREE.AnimationClip, hipsBindPos: THREE.Vector3): THREE.AnimationClip {
     for (const track of clip.tracks) {
       if (!track.name.endsWith('.position')) continue;
       if (!normName(track.name).includes('hips')) continue;
       const values = track.values as Float32Array;
       if (values.length < 3) continue;
-      const animY = values[1];
-      if (!(animY > 0.01)) continue;
-      const ratio = clamp(restHipY / animY, 0.001, 10);
-      if (Math.abs(ratio - 1) > 0.01) {
+      let ratio = 1;
+      if (hipsBindPos.y > 0.01) {
+        const ys: number[] = [];
+        for (let i = 1; i < values.length; i += 3) ys.push(values[i]);
+        if (ys.length) {
+          ys.sort((a, b) => a - b);
+          const medY = ys[Math.floor(ys.length / 2)];
+          if (medY > 0 && (medY < hipsBindPos.y * 0.25 || medY > hipsBindPos.y * 4)) {
+            ratio = clamp(hipsBindPos.y / medY, 0.001, 1000);
+          }
+        }
+      }
+      if (Math.abs(ratio - 1) > 0.005) {
         for (let i = 0; i < values.length; i++) values[i] *= ratio;
+      }
+      for (let i = 0; i + 2 < values.length; i += 3) {
+        values[i] = hipsBindPos.x;
+        values[i + 2] = hipsBindPos.z;
       }
     }
     return clip;
   }
 
+  /**
+   * Measure a locomotion clip's true in-place speed: median backward foot
+   * speed (m/s, scaled wrapper space, facing +z) over frames where that
+   * foot is at ground level. Playback-rate scaling divides body speed by
+   * this, so stride length matches movement and stance feet stay put.
+   */
+  private measureClipSpeed(state: AnimState, footL: THREE.Bone, footR: THREE.Bone): number | null {
+    const mixer = this.mixer;
+    const model = this.model;
+    const action = this.actions.get(state);
+    if (!mixer || !model || !action) return null;
+    const clip = action.getClip();
+    const dtStep = 1 / 120;
+    const steps = Math.max(2, Math.ceil(clip.duration / dtStep));
+    const tracks: THREE.Vector3[][] = [[], []];
+    action.reset().setEffectiveWeight(1).play();
+    for (let i = 0; i <= steps; i++) {
+      mixer.update(dtStep);
+      model.updateMatrixWorld(true);
+      tracks[0].push(footL.getWorldPosition(new THREE.Vector3()));
+      tracks[1].push(footR.getWorldPosition(new THREE.Vector3()));
+    }
+    action.stop();
+    const speeds: number[] = [];
+    for (const pts of tracks) {
+      let minY = Infinity;
+      for (const p of pts) minY = Math.min(minY, p.y);
+      for (let i = 1; i < pts.length; i++) {
+        if (pts[i].y > minY + 0.05) continue; // swing phase
+        const dz = pts[i].z - pts[i - 1].z;
+        if (Math.abs(dz) > 0.5) continue; // loop-wrap teleport artifact
+        const vz = dz / dtStep; // facing +z: stance travels -z
+        if (vz < -0.05) speeds.push(-vz);
+      }
+    }
+    if (speeds.length < 4) return null;
+    speeds.sort((a, b) => a - b);
+    const med = speeds[Math.floor(speeds.length / 2)];
+    return med > 0.2 && med < 12 ? clamp(med, 0.3, 9) : null;
+  }
+
   /** Small skin-coloured eyelid ellipsoids over the eyes, scaled to blink. */
-  private addEyelids(head: THREE.Bone, inner: THREE.Group, modelHeight: number) {
+  private addEyelids(head: THREE.Bone, inner: THREE.Group, modelHeight: number, fwd: THREE.Vector3) {
     // head mesh colour for a matching skin tone
     let skinColor = new THREE.Color('#b98a63');
     this.model!.traverse((o) => {
@@ -377,13 +477,14 @@ export class MixamoCharacter {
     });
     const mat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.65 });
     const headLocal = inner.worldToLocal(head.getWorldPosition(new THREE.Vector3()));
+    const lat = new THREE.Vector3(-fwd.z, 0, fwd.x).normalize(); // sideways in wrapper space
     head.getWorldQuaternion(_q1);
     const invHeadQ = _q1.clone().invert();
     for (const s of [1, -1] as const) {
       const eyeInner = new THREE.Vector3(
-        headLocal.x + s * 0.018 * modelHeight,
+        headLocal.x + lat.x * s * 0.018 * modelHeight + fwd.x * 0.052 * modelHeight,
         headLocal.y + 0.045 * modelHeight,
-        headLocal.z + 0.052 * modelHeight,
+        headLocal.z + lat.z * s * 0.018 * modelHeight + fwd.z * 0.052 * modelHeight,
       );
       const eyeWorld = inner.localToWorld(eyeInner.clone());
       const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 7), mat);
@@ -442,10 +543,12 @@ export class MixamoCharacter {
     // playback-rate scaling so stride length matches movement speed
     const act = this.current ? this.actions.get(this.current) : undefined;
     if (act) {
+      // stride-matched playback: measured clip speed when available
+      const nominal = (fallback: number) => (this.current ? (this.clipSpeeds.get(this.current) ?? fallback) : fallback);
       let targetRate = 1;
-      if (this.current === 'walk') targetRate = clamp(info.speed / cfg.clipSpeedWalk, cfg.playbackRateMin, cfg.playbackRateMax);
-      else if (this.current === 'run') targetRate = clamp(info.speed / cfg.clipSpeedRun, cfg.playbackRateMin, cfg.playbackRateMax);
-      else if (this.current === 'sprint') targetRate = clamp(info.speed / cfg.clipSpeedSprint, cfg.playbackRateMin, cfg.playbackRateMax);
+      if (this.current === 'walk') targetRate = clamp(info.speed / nominal(cfg.clipSpeedWalk), cfg.playbackRateMin, cfg.playbackRateMax);
+      else if (this.current === 'run') targetRate = clamp(info.speed / nominal(cfg.clipSpeedRun), cfg.playbackRateMin, cfg.playbackRateMax);
+      else if (this.current === 'sprint') targetRate = clamp(info.speed / nominal(cfg.clipSpeedSprint), cfg.playbackRateMin, cfg.playbackRateMax);
       act.timeScale = damp(act.timeScale, targetRate, 6, dt);
     }
 
