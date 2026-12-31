@@ -729,17 +729,24 @@ the GLB ships a blink/eyelid morph target, in which case that morph is
 driven instead (auto-detected, logged at startup). Camera gaze within
 5 m is a slight head turn (GLB eyes are textured, not separate eyeballs).
 
-**Asset status: NOT yet in the repo.** The workspace contains only a
-screenshot of the filenames; no .glb/.fbx ever arrived in
-`assets/mixamo/` or the uploads. Integration was verified with dummy
-files: Vite glob (`/assets/mixamo/*.{glb,fbx}` ?url) resolves and bundles
-them, and with files missing/corrupt the loader warns and the procedural
-samurai fallback keeps rendering/animating (headless: load() resolves
-false, samurai test suite still 24/24 incl. <1 cm planted drift, world
-harness 28/28, build passes). To finish: upload the eight files into
-`assets/mixamo/` on this branch (GitHub web UI or git), then verify the
-[console] `[mixamo] character ready` line and re-measure walk/sprint
-foot drift with the **V** overlay on the real model.
+**Asset status: FOUND on `main` (repo root), moved into
+`assets/mixamo/`.** The user uploaded the eight files via GitHub web UI
+to the main root; merging `main` into this branch and `git mv`-ing them
+put everything in place (root copies removed). Real-file validation
+additions: the GLB is meshopt-compressed (`EXT_meshopt_compression`
+required) — loader now sets `MeshoptDecoder`; it has **no morph targets,
+so the eyelid-mesh blink method is the active one**; 24,780 triangles,
+one skinned mesh, `mixamorig_*` bone names. FBX track names use
+`mixamorigHips` (no underscore) vs GLB `mixamorig_Hips` — PropertyBinding
+would find nothing, so the loader renames model nodes to the FBX track
+naming before creating actions (headless binding test: 52/52 tracks
+found). FBX hip tracks are in cm (~80-92) and auto-scale to the skeleton.
+With files missing/corrupt the loader still warns and the procedural
+samurai fallback keeps rendering/animating (headless suite 24/24 incl.
+<1 cm planted drift, world harness 28/28, build passes and now emits
+the GLB/FBX into `dist/assets`). Remaining check: in-browser console
+`[mixamo] character ready` line + walk/sprint foot-drift readout (**V**)
+on the real model.
 
 ## Phase 1 scope (done criteria)
 

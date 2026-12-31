@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { CONFIG, clamp, damp, lerp } from '../config';
 import type { FootRig } from './player';
 
@@ -155,7 +156,9 @@ export class MixamoCharacter {
       return false;
     }
 
-    const gltf = await new GLTFLoader().loadAsync(modelEntry.url);
+    const gltfLoader = new GLTFLoader();
+    gltfLoader.setMeshoptDecoder(MeshoptDecoder); // character-compressed.glb is meshopt-compressed
+    const gltf = await gltfLoader.loadAsync(modelEntry.url);
     const model = gltf.scene;
     this.model = model;
 
@@ -281,8 +284,9 @@ export class MixamoCharacter {
       { state: 'jump', pred: (b) => b.includes('jump'), loop: THREE.LoopOnce },
     ];
     const fbx = new FBXLoader();
+    const loadedClips: { state: AnimState; clip: THREE.AnimationClip; loop?: THREE.AnimationActionLoopStyles; base: string }[] = [];
     for (const spec of clipSpecs) {
-      if (this.actions.has(spec.state)) continue;
+      if (loadedClips.some((c) => c.state === spec.state)) continue;
       const entry = findFile(spec.pred);
       if (!entry) continue;
       try {
@@ -292,15 +296,40 @@ export class MixamoCharacter {
           console.warn(`[mixamo] ${entry.base}: no animation clip found, skipped`);
           continue;
         }
-        const clip = this.normalizeClip(spec.trim ? trimClipStart(rawClip, spec.trim) : rawClip, hipsLocalY);
-        const action = mixer.clipAction(clip);
-        if (spec.loop) action.setLoop(spec.loop, Infinity);
-        action.clampWhenFinished = spec.state === 'jump';
-        this.actions.set(spec.state, action);
-        console.log(`[mixamo] clip '${spec.state}' <- ${entry.base} (${clip.duration.toFixed(2)}s)`);
+        loadedClips.push({ state: spec.state, clip: rawClip, loop: spec.loop, base: entry.base });
       } catch (err) {
         console.warn(`[mixamo] failed to load ${entry.base} (state '${spec.state}' skipped):`, err);
       }
+    }
+    // FBX track names ("mixamorigHips") differ from GLB node names
+    // ("mixamorig_Hips"): rename model nodes to the track naming so
+    // AnimationMixer's PropertyBinding finds every bone.
+    {
+      const trackNodeNames = new Set<string>();
+      for (const { clip } of loadedClips) {
+        for (const track of clip.tracks) {
+          trackNodeNames.add(track.name.slice(0, track.name.lastIndexOf('.')));
+        }
+      }
+      const byNorm = new Map<string, string>();
+      for (const n of trackNodeNames) byNorm.set(normName(n), n);
+      let renamed = 0;
+      model.traverse((o) => {
+        const target = byNorm.get(normName(o.name));
+        if (target && o.name !== target) {
+          o.name = target;
+          renamed++;
+        }
+      });
+      if (renamed) console.log(`[mixamo] renamed ${renamed} model nodes to match FBX track names`);
+    }
+    for (const { state, clip: rawClip, loop, base } of loadedClips) {
+      const clip = this.normalizeClip(state === 'idle' ? trimClipStart(rawClip, CONFIG.mixamo.idleTrimStart) : rawClip, hipsLocalY);
+      const action = mixer.clipAction(clip);
+      if (loop) action.setLoop(loop, Infinity);
+      action.clampWhenFinished = state === 'jump';
+      this.actions.set(state, action);
+      console.log(`[mixamo] clip '${state}' <- ${base} (${clip.duration.toFixed(2)}s)`);
     }
     if (!this.actions.size) {
       console.warn('[mixamo] no animation clips loaded — fallback only');
