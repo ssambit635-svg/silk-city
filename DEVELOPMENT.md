@@ -500,6 +500,72 @@ blossom/pine LODs unchanged, tuft 198 verts maxY 1.37 m, grass pool
 pine only. `tsc` clean, build passes. Browser fps/draw calls to confirm
 on the user's phone (screenshot showed 145 calls at 1.13 density).
 
+## Phase 1.15 — quality presets (low/medium/high), auto-detect, live switch
+
+Performance pass only — visuals/player/controls/camera/HUD/rules unchanged.
+Preset table lives in `CONFIG.quality`; runtime state + GPU detection in
+`src/core/quality.ts`. Auto-pick at startup from the WebGL renderer string
+(Intel → low, NVIDIA/RTX/GeForce → high, else medium). **P key** cycles
+low→medium→high live (debug overlay shows `LOW/MEDIUM/HIGH` next to fps,
+plus frame ms; the POST line already shows Look ms).
+
+| lever | low | medium | high (= current look) |
+|---|---|---|---|
+| pixel ratio | 1.0 | 1.25 | 1.5 |
+| Look shaft steps | 8 | 12 | 16 |
+| shadow map | 1024 | 2048 | 2048 |
+| bloom resolution | 0.5× | 0.75× | 1.0× |
+| grass tufts (pool) | 2,400 | 8,000 | 16,000 |
+| grass blades/tuft | 7 | 9 | 11 |
+| grass fade (full→zero) | 16→30 m | 30→45 m | 42→80 m |
+| tree LOD (chunks) | full<40 m, billboards beyond | 60/150 m | 60/150 m |
+| central valley bands | 40/70 m | 300/620 m | 300/620 m |
+| chunk instance stride | every 3rd | 1 | 1 |
+| blossom petals | off | on | on |
+
+Implementation notes:
+- Grass stays ONE InstancedMesh pool (never per-tuft meshes); capacity is
+  the high budget (16,000) and presets set the active window + swap among
+  three cached blade-count geometries + fade uniforms. A preset switch
+  re-farms the active window around the player (one-off hitch on P press).
+- Trees were already instanced per variant with shared materials
+  (bark + one card material per kind). Low adds crossed silhouette
+  **billboard** builds (`buildBlossomBillboard`/`buildPineBillboard`)
+  for the far band, plus stride thinning of chunk tree/rock/stone spots
+  and an immediate rebuild of loaded chunks + central props on switch.
+- Look steps live-switch: the kit bakes STEPS as a shader define on its
+  raymarch material (`mHalf`); we mutate the define + `needsUpdate`.
+  Bloom scale is enforced after `Look.size()` (which early-returns when
+  the buffer size is unchanged, so the scaled bloom persists).
+- Foreground grass: tuft shader now multiplies the distance fade by
+  `smoothstep(0.25, 1.5 m, camera distance)` — grass at the lens dissolves
+  gradually instead of blocking the player.
+- Blossom petals: new ambient `src/world/petals.ts` (260 instanced folded
+  petals tumbling down around the player, one draw call, medium/high only).
+
+Measured headless (tsx harness, 35/35; south focus, 36 chunks loaded):
+high = grass 16,000 + flowers 1,333 + chunk instances 9,415 → **26,748**;
+low = grass 2,400 + flowers 200 + chunk instances 3,264 → **5,864**
+(under the 6,000 target). Pre-cull outer-scene draw groups are 572 on
+both presets (stride cuts instances, not mesh count; on-screen calls are
+frustum-culled per chunk and must be read from the overlay in-browser).
+`tsc` clean, build passes.
+
+**FPS verification pending on real hardware** (no WebGL/GPU in the
+sandbox): targets are 30 fps on the dev laptop's Iris Xe at 1280×720 on
+low (auto-selected there via the Intel string) and 60 fps on an RTX 3050
+on high. To verify: open the game on the laptop, read FPS/ms + DRAW calls
+in the overlay, press **P** to cycle presets and compare. If low still
+misses 30 fps, next levers in order: shadow 1024→512, grass tufts
+2400→1600, central bands 40/70→30/50, flowers off on low.
+
+Deviation (deliberate): spec listed 12 blades / 60 m grass on high, but
+"high must look the same as the current version" wins — high keeps the
+current 11 blades and 42→80 m fade, only gaining steps 12→16 (≥ current
+quality) and petals. The GoT art-direction notes (layered foliage,
+palette, ground patch mix, ridge layers, ambient birds/dust) are a
+separate future art pass; this step changed no look values.
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water

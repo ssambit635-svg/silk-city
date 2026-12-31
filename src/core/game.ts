@@ -14,6 +14,8 @@ import { Player } from '../player/player';
 import { Horse } from '../horse/horse';
 import { DebugOverlay } from '../ui/debug';
 import { initTouch } from '../ui/touch';
+import { buildPetals, type PetalField } from '../world/petals';
+import { detectQuality, nextQuality, presetOf, qualityState, type QualityName } from './quality';
 
 /*
  * Wind Isle — Phase 1 movement sandbox.
@@ -33,6 +35,9 @@ export class Game {
   private obstacles: CircleObstacle[];
   private grass: GrassField;
   private flowers: FlowerField;
+  private petals: PetalField;
+  private propsGroup: THREE.Group | null = null;
+  private qualityName: QualityName;
   private terrain: { update: (dt: number) => void };
   private chunks: ChunkManager;
   private post: LookPost;
@@ -54,7 +59,12 @@ export class Game {
   constructor(private canvas: HTMLCanvasElement) {
     // Kit pipeline: no canvas MSAA (antialias:false) — the Look target carries 4x MSAA.
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, CONFIG.render.pixelRatioMax));
+    // Quality preset auto-pick from the GPU string (Intel → low, NVIDIA/RTX →
+    // high, else medium). Press P in the debug overlay to cycle it live.
+    this.qualityName = detectQuality(this.renderer);
+    qualityState.current = this.qualityName;
+    const qp0 = presetOf(this.qualityName);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, qp0.pixelRatio));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap; // softer golden-hour shadows
@@ -65,11 +75,14 @@ export class Game {
     this.terrain = buildTerrain(this.heights, this.scene);
     const props = buildProps(this.heights, this.scene);
     this.obstacles = props.obstacles;
+    this.propsGroup = props.group;
     this.grass = buildGrass(this.heights, this.obstacles, this.scene);
     this.flowers = buildFlowers(this.heights, this.scene);
+    this.petals = buildPetals(this.scene, this.heights);
+    this.petals.setEnabled(qp0.petals);
     this.chunks = new ChunkManager(this.heights, this.scene);
 
-    this.sky = new Sky(this.scene);
+    this.sky = new Sky(this.scene, qp0.shadowMap);
 
     this.player = new Player(this.heights);
     this.horse = new Horse(this.heights, CONFIG.spawn.x + 7, CONFIG.spawn.z - 5, Math.PI * 0.82);
@@ -85,14 +98,48 @@ export class Game {
       window.innerWidth,
       window.innerHeight,
       () => this.sky.sun, // kit sun arrives async with the sky HDR
+      { pixelRatio: qp0.pixelRatio, lookSteps: qp0.lookSteps, bloomScale: qp0.bloomScale },
     );
     this.debug = new DebugOverlay(document.getElementById('debug')!);
     this.input.onToggleDebug = () => this.debug.toggle();
+    window.addEventListener('keydown', this.onQualityKey);
     initTouch(this.input);
 
     window.addEventListener('resize', this.onResize);
     this.tmpFocus.copy(this.player.pos);
     this.loop();
+  }
+
+  private onQualityKey = (e: KeyboardEvent) => {
+    if (e.code === 'KeyP') this.applyQuality(nextQuality(this.qualityName));
+  };
+
+  /** Live preset switch (P key) — no reload. */
+  private applyQuality(name: QualityName) {
+    this.qualityName = name;
+    qualityState.current = name;
+    const p = presetOf(name);
+    this.post.applyQuality(p);
+    this.sky.setShadowSize(p.shadowMap);
+    this.grass.setPreset(p, this.tmpFocus);
+    this.flowers.setPreset(p, this.tmpFocus);
+    this.petals.setEnabled(p.petals);
+    this.chunks.setQuality(p, name);
+    this.rebuildProps();
+  }
+
+  /** Central valley props rebuild at the new preset's LOD bands (seeded spots are identical). */
+  private rebuildProps() {
+    if (this.propsGroup) {
+      this.scene.remove(this.propsGroup);
+      this.propsGroup.traverse((o) => {
+        if (o instanceof THREE.Mesh || o instanceof THREE.InstancedMesh) o.geometry?.dispose();
+      });
+      this.propsGroup = null;
+    }
+    const props = buildProps(this.heights, this.scene);
+    this.propsGroup = props.group;
+    this.obstacles = props.obstacles;
   }
 
   private onResize = () => {
@@ -170,6 +217,7 @@ export class Game {
     this.grass.update(dt, this.tmpFocus);
     updateTreeWind(this.clock.elapsedTime);
     this.flowers.update(dt, this.tmpFocus);
+    this.petals.update(dt, this.tmpFocus, this.heights);
     this.terrain.update(dt); // drifting water normals
     this.chunks.update(dt, this.tmpFocus); // streaming outer world (1 chunk/frame budget)
     this.sky.tick(dt); // cloud drift
@@ -184,6 +232,8 @@ export class Game {
       const actor = this.mounted ? this.horse.pos : this.player.pos;
       this.debug.render({
         fps: this.fpsEma,
+        preset: this.qualityName.toUpperCase(),
+        frameMs: this.fpsEma > 0 ? 1000 / this.fpsEma : undefined,
         drawCalls: this.renderer.info.render.calls,
         postMs: this.post.active ? this.post.costMs : undefined,
         postLabel: this.post.bloomEnabled ? 'look' : 'look (no bloom)',
@@ -205,6 +255,7 @@ export class Game {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onQualityKey);
     this.input.dispose();
     this.renderer.dispose();
   }

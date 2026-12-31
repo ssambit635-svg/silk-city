@@ -7,6 +7,8 @@ import { mulberry32 } from './props';
 import {
   buildBlossomTree,
   buildPineTree,
+  buildBlossomBillboard,
+  buildPineBillboard,
   treeDepthMaterial,
   type TreeBuild,
   type TreeLod,
@@ -19,6 +21,7 @@ import {
   mossMaterial,
   type RockBuild,
 } from './rocks/index';
+import { presetOf, qualityState, type QualityPreset, type QualityName } from '../core/quality';
 
 /*
  * Chunked outer world — everything beyond the central 2048 m valley square.
@@ -108,12 +111,17 @@ export class ChunkManager {
   private root = new THREE.Group();
   private chunks = new Map<string, Chunk>();
   private terrainMat: THREE.Material;
-  private treeSets: Record<TreeKind, Record<TreeLod, TreeBuild[]>>;
+  private treeSets: Record<TreeKind, Record<TreeLod | 'billboard', TreeBuild[]>>;
   private nearRocks: RockBuild[];
   private farRock: RockBuild;
   private stoneGeo: THREE.BufferGeometry;
   private rockMat: THREE.Material;
   private mossMat: THREE.Material;
+  private treeFullM = 60;
+  private treeMidM = 150;
+  private chunkStride = 1;
+  private useBillboard = false;
+  private lastFocus = new THREE.Vector3();
   private silhouette: THREE.Mesh;
 
   constructor(private heights: Heightfield, scene: THREE.Scene) {
@@ -127,16 +135,23 @@ export class ChunkManager {
     // once and shared by every chunk's instanced meshes.
     const mkSet = (
       fn: (seed: number, lod: TreeLod) => TreeBuild,
+      fnBillboard: (seed: number) => TreeBuild,
       seeds: number[],
-    ): Record<TreeLod, TreeBuild[]> => ({
+    ): Record<TreeLod | 'billboard', TreeBuild[]> => ({
       full: seeds.map((sd) => fn(sd, 'full')),
       mid: seeds.map((sd) => fn(sd, 'mid')),
       far: seeds.map((sd) => fn(sd, 'far')),
+      billboard: seeds.map((sd) => fnBillboard(sd)),
     });
     this.treeSets = {
-      pine: mkSet(buildPineTree, [707, 808, 909]),
-      blossom: mkSet(buildBlossomTree, [101, 202, 303]),
+      pine: mkSet(buildPineTree, buildPineBillboard, [707, 808, 909]),
+      blossom: mkSet(buildBlossomTree, buildBlossomBillboard, [101, 202, 303]),
     };
+    const qp0 = presetOf();
+    this.treeFullM = qp0.treeFullM;
+    this.treeMidM = qp0.treeMidM;
+    this.chunkStride = qp0.chunkStride;
+    this.useBillboard = qualityState.current === 'low';
     this.nearRocks = [buildBoulder(11), buildBoulder(23), buildBoulder(47)];
     this.farRock = buildFarRock(71);
     this.stoneGeo = buildStone(97);
@@ -204,6 +219,7 @@ export class ChunkManager {
   }
 
   update(_dt: number, focus: THREE.Vector3) {
+    this.lastFocus.copy(focus);
     const size = CONFIG.chunks.size;
     const loadR = CONFIG.chunks.loadRadius;
     const unloadR = CONFIG.chunks.unloadRadius;
@@ -270,9 +286,35 @@ export class ChunkManager {
   }
 
   private bandFor(centerDist: number): Band {
-    if (centerDist < CONFIG.veg.treeFullM) return 0;
-    if (centerDist < CONFIG.veg.treeMidM) return 1;
+    if (centerDist < this.treeFullM) return 0;
+    if (centerDist < this.treeMidM) return 1;
     return 2;
+  }
+
+  /**
+   * Quality preset switch (live, no reload): new LOD distances + instance
+   * stride. Loaded chunks rebuild their tree/rock meshes immediately;
+   * unloaded ones pick the preset up when they stream in.
+   */
+  setQuality(p: QualityPreset, name: QualityName) {
+    this.treeFullM = p.treeFullM;
+    this.treeMidM = p.treeMidM;
+    this.chunkStride = p.chunkStride;
+    this.useBillboard = name === 'low';
+    const size = CONFIG.chunks.size;
+    for (const chunk of this.chunks.values()) {
+      for (const m of chunk.rockMeshes) {
+        chunk.group.remove(m);
+        m.dispose();
+      }
+      chunk.rockMeshes = [];
+      this.createRocks(chunk);
+      const centerDist = Math.hypot(
+        chunk.cx * size + size / 2 - this.lastFocus.x,
+        chunk.cz * size + size / 2 - this.lastFocus.z,
+      );
+      this.applyBand(chunk, this.bandFor(centerDist));
+    }
   }
 
   private rectDist(cx: number, cz: number, x: number, z: number): number {
@@ -450,7 +492,8 @@ export class ChunkManager {
 
   private createRocks(chunk: Chunk) {
     chunk.rockMeshes = [];
-    const addVariant = (rb: RockBuild, spots: Spot[]) => {
+    const addVariant = (rb: RockBuild, spotsIn: Spot[]) => {
+      const spots = this.chunkStride > 1 ? spotsIn.filter((_, i) => i % this.chunkStride === 0) : spotsIn;
       if (!spots.length) return;
       const body = this.makeInstanced(rb.body, this.rockMat, spots, chunk.cx * 7 + chunk.cz);
       const moss = this.makeInstanced(rb.moss, this.mossMat, spots, chunk.cx * 7 + chunk.cz, false);
@@ -465,7 +508,8 @@ export class ChunkManager {
     };
     this.nearRocks.forEach((rb, v) => addVariant(rb, chunk.rocks.filter((r) => r.v === v)));
     addVariant(this.farRock, chunk.rocks.filter((r) => r.v === 3));
-    const stones = this.makeInstanced(this.stoneGeo, this.rockMat, chunk.stones, chunk.cx * 11 + chunk.cz);
+    const stoneSpots = this.chunkStride > 1 ? chunk.stones.filter((_, i) => i % this.chunkStride === 0) : chunk.stones;
+    const stones = this.makeInstanced(this.stoneGeo, this.rockMat, stoneSpots, chunk.cx * 11 + chunk.cz);
     if (stones) {
       chunk.rockMeshes.push(stones);
       chunk.group.add(stones);
@@ -483,11 +527,13 @@ export class ChunkManager {
     }
     chunk.treeMeshes = [];
     chunk.band = band;
-    const lod: TreeLod = band === 0 ? 'full' : band === 1 ? 'mid' : 'far';
+    const lod: TreeLod | 'billboard' =
+      band === 2 && this.useBillboard ? 'billboard' : band === 0 ? 'full' : band === 1 ? 'mid' : 'far';
     const kinds: TreeKind[] = ['pine', 'blossom'];
     for (const kind of kinds) {
       for (let v = 0; v < 3; v++) {
-        const spots = chunk.trees.filter((t) => t.kind === kind && t.v === v);
+        const all = chunk.trees.filter((t) => t.kind === kind && t.v === v);
+        const spots = this.chunkStride > 1 ? all.filter((_, i) => i % this.chunkStride === 0) : all;
         if (!spots.length) continue;
         const build = this.treeSets[kind][lod][v];
         const mesh = this.makeInstanced(

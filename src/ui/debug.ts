@@ -3,6 +3,8 @@
  */
 export interface DebugStats {
   fps: number;
+  preset?: string; // quality preset name, shown next to fps
+  frameMs?: number; // frame time in ms
   drawCalls?: number;
   chunks?: number; // loaded outer chunks
   instances?: number; // visible instances (chunks + grass pool)
@@ -42,8 +44,8 @@ export class DebugOverlay {
     if (!this.visible) return;
     const kmh = Math.round(s.speed * 3.6);
     this.el.innerHTML =
-      `<b>WIND ISLE</b> · debug \`<b>\`</b> to hide\n` +
-      `FPS      <b>${Math.round(s.fps)}</b>\n` +
+      `<b>WIND ISLE</b> · debug \`<b>\`</b> to hide · <b>P</b> quality\n` +
+      `FPS      <b>${Math.round(s.fps)}</b>${s.preset ? ` · <b>${s.preset}</b>` : ''}${s.frameMs !== undefined ? ` · ${s.frameMs.toFixed(1)} ms` : ''}\n` +
       (s.drawCalls !== undefined ? `DRAW     calls <b>${s.drawCalls}</b>\n` : '') +
       (s.postMs !== undefined ? `POST     <b>${s.postLabel ?? 'grade+bloom'}</b> ${s.postMs.toFixed(1)} ms\n` : '') +
       (s.chunks !== undefined ? `CHUNKS   loaded <b>${s.chunks}</b> · instances <b>${(s.instances ?? 0).toLocaleString('en-US')}</b>\n` : '') +

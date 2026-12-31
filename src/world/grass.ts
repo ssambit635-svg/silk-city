@@ -3,6 +3,7 @@ import { CONFIG, clamp } from '../config';
 import type { Heightfield } from './heightfield';
 import { distToPath } from './path';
 import { mulberry32, type CircleObstacle } from './props';
+import { presetOf, type QualityPreset } from '../core/quality';
 
 /*
  * Tall wild grass + wildflowers (procedural, original geometry).
@@ -25,13 +26,12 @@ import { mulberry32, type CircleObstacle } from './props';
  * ground, richer green on wet).
  */
 
-const BLADES = () => Math.round(CONFIG.grass.bladesPerTuft);
 const HEIGHT_MIN = () => CONFIG.veg.grassHeightMin;
 const HEIGHT_MAX = () => CONFIG.veg.grassHeightMax;
 
 /* ---------------- tuft geometry ---------------- */
 
-export function tuftGeometry(): THREE.BufferGeometry {
+export function tuftGeometry(bladesN: number = CONFIG.grass.bladesPerTuft): THREE.BufferGeometry {
   const rnd = mulberry32(20240);
   const positions: number[] = [];
   const normals: number[] = [];
@@ -48,7 +48,7 @@ export function tuftGeometry(): THREE.BufferGeometry {
     colors.push(c.r, c.g, c.b);
   };
 
-  for (let b = 0; b < BLADES(); b++) {
+  for (let b = 0; b < bladesN; b++) {
     const a0 = rnd() * Math.PI * 2;
     const r0 = rnd() * 0.17;
     const bx = Math.cos(a0) * r0;
@@ -230,12 +230,23 @@ export const flowerGeometry = flowerSprigGeometry;
 
 /* ---------------- shared wind/ditherfade shader patch ---------------- */
 
-const windUniforms = {
+const windUniforms: {
+  uTime: { value: number };
+  uPlayerXZ: { value: THREE.Vector2 };
+  uFadeNear: { value: number };
+  uFadeFar: { value: number };
+} = {
   uTime: { value: 0 },
   uPlayerXZ: { value: new THREE.Vector2(1e6, 1e6) },
   uFadeNear: { value: CONFIG.grass.denseRadius },
   uFadeFar: { value: CONFIG.grass.radius },
 };
+
+/** Quality presets drive the distance fade (shared uniforms object). */
+export function setGrassFade(near: number, far: number) {
+  windUniforms.uFadeNear.value = near;
+  windUniforms.uFadeFar.value = far;
+}
 
 function patchWind(mat: THREE.MeshStandardMaterial) {
   mat.customProgramCacheKey = () => 'windtuft1';
@@ -283,7 +294,10 @@ function patchWind(mat: THREE.MeshStandardMaterial) {
           gwp = instanceMatrix * gwp;
         #endif
         gwp = modelMatrix * gwp;
-        vGrassFade = 1.0 - smoothstep(uFadeNear, uFadeFar, distance(cameraPosition, gwp.xyz));
+        float camDist = distance(cameraPosition, gwp.xyz);
+        // Far fade (preset distance) × near fade: grass within ~1.5 m of the
+        // CAMERA dissolves away so it never blocks the player view.
+        vGrassFade = (1.0 - smoothstep(uFadeNear, uFadeFar, camDist)) * smoothstep(0.25, 1.5, camDist);
       }`,
     );
     shader.fragmentShader = ('varying float vGrassFade;\n' + shader.fragmentShader).replace(
@@ -338,24 +352,31 @@ class Pool {
   private placed: Placed[] = [];
   private centerX: number = CONFIG.spawn.x;
   private centerZ: number = CONFIG.spawn.z;
+  private activeCount = 0;
+  private sampleR: number;
 
   constructor(
     geo: THREE.BufferGeometry,
     mat: THREE.Material,
-    private count: number,
+    private count: number, // capacity (the HIGH preset budget)
+    initialActive: number,
     private heights: Heightfield,
     private obstacles: CircleObstacle[],
     scene: THREE.Scene | null,
     private tint: (p: Placed, i: number) => THREE.Color,
     seed: number,
+    sampleRadius: number,
   ) {
+    this.activeCount = Math.min(initialActive, count);
+    this.sampleR = Math.max(6, sampleRadius);
     this.mesh = new THREE.InstancedMesh(geo, mat, count);
+    this.mesh.count = this.activeCount;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = false;
     this.mesh.receiveShadow = true;
     const rnd = mulberry32(seed);
-    const R = CONFIG.grass.radius - 4;
+    const R = this.sampleR;
     for (let i = 0; i < count; i++) {
       this.placed.push(this.sample(this.centerX, this.centerZ, 0, R, rnd));
     }
@@ -406,15 +427,16 @@ class Pool {
     if (dx * dx + dz * dz <= CONFIG.grass.resscatterDistance * CONFIG.grass.resscatterDistance) return;
     this.centerX = focusX;
     this.centerZ = focusZ;
-    const far2 = 48 * 48;
-    const R = CONFIG.grass.radius - 4;
+    const far2 = Math.pow(this.sampleR * 0.82, 2);
+    const R = this.sampleR;
+    const ringMin = this.sampleR * 0.55;
     let dirty = false;
-    for (let i = 0; i < this.count; i++) {
+    for (let i = 0; i < this.activeCount; i++) {
       const p = this.placed[i];
       const px = p.x - focusX;
       const pz = p.z - focusZ;
       if (px * px + pz * pz > far2) {
-        this.placed[i] = this.sample(focusX, focusZ, 34, R, rnd);
+        this.placed[i] = this.sample(focusX, focusZ, ringMin, R, rnd);
         this.writeOne(i);
         dirty = true;
       }
@@ -424,6 +446,33 @@ class Pool {
       if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
     }
   }
+
+  getActiveCount() {
+    return this.activeCount;
+  }
+
+  setGeometry(geo: THREE.BufferGeometry) {
+    this.mesh.geometry = geo;
+  }
+
+  /**
+   * Preset switch: resize the active window and re-farm it around the focus
+   * at the new sample radius (one-off cost on the P-key press, not per frame).
+   */
+  setPresetCount(n: number, focusX: number, focusZ: number, rnd: () => number, sampleRadius: number) {
+    this.sampleR = Math.max(6, sampleRadius);
+    this.centerX = focusX;
+    this.centerZ = focusZ;
+    const target = Math.max(0, Math.min(n, this.count));
+    for (let i = 0; i < target; i++) {
+      this.placed[i] = this.sample(focusX, focusZ, 0, this.sampleR, rnd);
+      this.writeOne(i);
+    }
+    this.activeCount = target;
+    this.mesh.count = target;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
 }
 
 /* ---------------- public builders ---------------- */
@@ -432,6 +481,7 @@ export interface GrassField {
   update(dt: number, focus: THREE.Vector3): void;
   mesh: THREE.InstancedMesh;
   tuftCount: number;
+  setPreset(p: QualityPreset, focus: THREE.Vector3): void;
 }
 
 export function buildGrass(
@@ -444,10 +494,22 @@ export function buildGrass(
   const dryTint = new THREE.Color(1.08, 1.02, 0.86);
   const wetTint = new THREE.Color(0.8, 1.0, 0.72);
   const rnd = mulberry32(CONFIG.world.seed * 97 + 13);
+  const preset = presetOf();
+  const geoCache = new Map<number, THREE.BufferGeometry>();
+  const tuftGeoFor = (blades: number) => {
+    let g = geoCache.get(blades);
+    if (!g) {
+      g = tuftGeometry(blades);
+      geoCache.set(blades, g);
+    }
+    return g;
+  };
+  setGrassFade(preset.grassFadeNear, preset.grassFadeFar);
   const pool = new Pool(
-    tuftGeometry(),
+    tuftGeoFor(preset.grassBlades),
     windMaterial(),
-    cfg.count,
+    CONFIG.quality.high.grassTufts,
+    preset.grassTufts,
     heights,
     obstacles,
     scene,
@@ -459,11 +521,19 @@ export function buildGrass(
       return col.clone();
     },
     CONFIG.world.seed * 97 + 13,
+    preset.grassFadeFar - 4,
   );
   const moveRnd = mulberry32(777);
   return {
     mesh: pool.mesh,
-    tuftCount: cfg.count,
+    get tuftCount() {
+      return pool.getActiveCount();
+    },
+    setPreset(p: QualityPreset, focus: THREE.Vector3) {
+      pool.setGeometry(tuftGeoFor(p.grassBlades));
+      pool.setPresetCount(p.grassTufts, focus.x, focus.z, moveRnd, p.grassFadeFar - 4);
+      setGrassFade(p.grassFadeNear, p.grassFadeFar);
+    },
     update(dt: number, focus: THREE.Vector3) {
       windUniforms.uTime.value += dt * cfg.windSpeed;
       windUniforms.uPlayerXZ.value.set(focus.x, focus.z);
@@ -476,16 +546,21 @@ export interface FlowerField {
   update(dt: number, focus: THREE.Vector3): void;
   mesh: THREE.InstancedMesh;
   flowerCount: number;
+  setPreset(p: QualityPreset, focus: THREE.Vector3): void;
 }
 
 export function buildFlowers(heights: Heightfield, scene: THREE.Scene): FlowerField {
-  const count = Math.max(48, Math.floor(CONFIG.grass.count / CONFIG.veg.wildflowerEvery));
+  const preset = presetOf();
+  const per = CONFIG.veg.wildflowerEvery;
+  const capacity = Math.ceil(CONFIG.quality.high.grassTufts / per);
+  const initial = Math.max(48, Math.floor(preset.grassTufts / per));
   const col = new THREE.Color();
   const rnd = mulberry32(31337);
   const pool = new Pool(
     flowerSprigGeometry(),
     windMaterial(),
-    count,
+    capacity,
+    initial,
     heights,
     [],
     scene,
@@ -494,11 +569,23 @@ export function buildFlowers(heights: Heightfield, scene: THREE.Scene): FlowerFi
       return col.setRGB(j, j, j * (0.97 + rnd() * 0.05)).clone();
     },
     424243,
+    preset.grassFadeFar - 4,
   );
   const moveRnd = mulberry32(778);
   return {
     mesh: pool.mesh,
-    flowerCount: count,
+    get flowerCount() {
+      return pool.getActiveCount();
+    },
+    setPreset(p: QualityPreset, focus: THREE.Vector3) {
+      pool.setPresetCount(
+        Math.max(48, Math.floor(p.grassTufts / per)),
+        focus.x,
+        focus.z,
+        moveRnd,
+        p.grassFadeFar - 4,
+      );
+    },
     update(_dt: number, focus: THREE.Vector3) {
       // Wind clock/player uniforms are driven by buildGrass's update; this
       // field only keeps its pool following the player.

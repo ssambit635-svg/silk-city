@@ -29,7 +29,10 @@ export class Sky {
   /** Unit vector pointing from scene toward the sun. */
   readonly sunDir = new THREE.Vector3(0, 1, 0);
 
-  constructor(scene: THREE.Scene) {
+  private desiredShadow: number;
+
+  constructor(scene: THREE.Scene, shadowMapSize: number = CONFIG.shadow.mapSize) {
+    this.desiredShadow = shadowMapSize;
     this.hemi = new THREE.HemisphereLight('#bcd8ff', '#5f7268', 0.3);
     scene.add(this.hemi);
     scene.fog = null;
@@ -39,10 +42,11 @@ export class Sky {
       to: CONFIG.kit.sunTo,
       sunPower: CONFIG.kit.sunPower,
       shadow: CONFIG.kit.shadowExtent,
-      map: CONFIG.shadow.mapSize,
+      map: shadowMapSize,
     })
       .then((sun) => {
         this.sun = sun;
+        this.applyShadowSize(); // a preset may have changed it during the HDR load
         this.sunDir.copy(sun.dir);
         this.hemi.intensity = 0.12; // the HDR environment carries the sky fill now
         return sun;
@@ -64,6 +68,23 @@ export class Sky {
     const azim = Math.cos(phi);
     this.sunDir.set(azim * 0.85, Math.max(elev, -0.6), 0.42).normalize();
     this.hemi.intensity = 0.3;
+  }
+
+  /** Runtime shadow-map resize for quality presets (no reload). */
+  setShadowSize(n: number) {
+    this.desiredShadow = n;
+    this.applyShadowSize();
+  }
+
+  private applyShadowSize() {
+    const sun = this.sun;
+    if (!sun) return;
+    if (sun.shadow.mapSize.x === this.desiredShadow) return;
+    sun.shadow.mapSize.set(this.desiredShadow, this.desiredShadow);
+    if (sun.shadow.map) {
+      sun.shadow.map.dispose();
+      sun.shadow.map = null;
+    }
   }
 
   /** Per-frame: snap the sun shadow frustum to the actor (kit follow). */

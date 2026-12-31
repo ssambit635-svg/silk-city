@@ -27,6 +27,12 @@ export function isLowEndDevice(): boolean {
   return (nav.hardwareConcurrency ?? 8) <= 4 || (nav.deviceMemory ?? 8) <= 3 || smallScreen;
 }
 
+export interface LookQualityOpts {
+  pixelRatio: number;
+  lookSteps: number;
+  bloomScale: number;
+}
+
 export class LookPost {
   /** EMA of Look cost in ms (0 when disabled). */
   costMs = 0;
@@ -34,7 +40,11 @@ export class LookPost {
   lastCheck: KitCheckResult | null = null;
   private look: Look | null = null;
   private checked = false;
-  private readonly pixelRatio: number;
+  private pixelRatio: number;
+  private bloomScale = 1;
+  private bloomW = -1;
+  private bloomH = -1;
+  private readonly tmpSize = new THREE.Vector2();
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -43,12 +53,14 @@ export class LookPost {
     width: number,
     height: number,
     private getLamp: () => KitSun | null,
+    quality?: LookQualityOpts,
   ) {
     const lowEnd = isLowEndDevice();
     this.pixelRatio = Math.min(
       window.devicePixelRatio || 1,
-      lowEnd ? CONFIG.render.mobilePixelRatioMax : CONFIG.render.pixelRatioMax,
+      quality?.pixelRatio ?? (lowEnd ? CONFIG.render.mobilePixelRatioMax : CONFIG.render.pixelRatioMax),
     );
+    if (quality) this.bloomScale = quality.bloomScale;
     this.renderer.setPixelRatio(this.pixelRatio);
     if (CONFIG.look.enabled) {
       this.look = new Look(renderer, scene, camera, {
@@ -61,13 +73,38 @@ export class LookPost {
         fog: CONFIG.look.fog,
         fogTop: CONFIG.look.fogTop,
         fogColor: CONFIG.look.fogColor,
-        steps: CONFIG.look.steps,
+        steps: quality?.lookSteps ?? CONFIG.look.steps,
         ao: CONFIG.look.ao,
         aoSize: CONFIG.look.aoSize,
         vignette: CONFIG.look.vignette,
         grain: CONFIG.look.grain,
         warm: CONFIG.look.warm,
       });
+    }
+  }
+
+  /**
+   * Applies a quality preset live: pixel ratio (Look targets resize via
+   * size()), volumetric shaft steps (the kit bakes STEPS as a shader define
+   * on its raymarch material — mutate + needsUpdate recompiles it), and
+   * bloom resolution scale (enforced per frame in render()).
+   */
+  applyQuality(p: LookQualityOpts) {
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, p.pixelRatio);
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.bloomScale = p.bloomScale;
+    this.bloomW = -1;
+    this.bloomH = -1;
+    if (this.look) {
+      const look = this.look as unknown as {
+        o: Record<string, unknown>;
+        mHalf?: THREE.ShaderMaterial;
+      };
+      look.o.steps = p.lookSteps;
+      if (look.mHalf?.defines) {
+        look.mHalf.defines.STEPS = p.lookSteps;
+        look.mHalf.needsUpdate = true;
+      }
     }
   }
 
@@ -93,6 +130,24 @@ export class LookPost {
     if (lamp && this.look.o.lamp !== lamp) {
       this.look.o.lamp = lamp;
       this.look.o.ring = lamp.ring;
+    }
+    // Bloom resolution scale: Look.size() resets bloom to the full drawing
+    // buffer on resize (but early-returns when unchanged), so re-apply the
+    // scaled size whenever the target size actually changes.
+    if (this.bloomScale < 1) {
+      const db = this.renderer.getDrawingBufferSize(this.tmpSize);
+      const bw = Math.max(2, Math.round(db.x * this.bloomScale));
+      const bh = Math.max(2, Math.round(db.y * this.bloomScale));
+      if (bw !== this.bloomW || bh !== this.bloomH) {
+        (this.look.bloom as unknown as { setSize: (w: number, h: number) => void }).setSize(bw, bh);
+        this.bloomW = bw;
+        this.bloomH = bh;
+      }
+    } else if (this.bloomW !== -1) {
+      const db = this.renderer.getDrawingBufferSize(this.tmpSize);
+      (this.look.bloom as unknown as { setSize: (w: number, h: number) => void }).setSize(db.x, db.y);
+      this.bloomW = -1;
+      this.bloomH = -1;
     }
     const t0 = performance.now();
     // Accumulate draw calls across the Look's internal passes for the overlay.
