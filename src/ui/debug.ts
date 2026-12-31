@@ -1,5 +1,6 @@
 /*
  * Debug overlay: fps, speed, mounted state, position. Toggle with ` (backquote).
+ * Dev key V toggles foot positions + planted-foot drift (Phase 1.17).
  */
 export interface DebugStats {
   fps: number;
@@ -16,6 +17,7 @@ export interface DebugStats {
   x: number;
   y: number;
   z: number;
+  footDebug?: string; // foot positions + planted drift (dev key V)
 }
 
 export class DebugOverlay {
@@ -51,6 +53,7 @@ export class DebugOverlay {
       (s.chunks !== undefined ? `CHUNKS   loaded <b>${s.chunks}</b> · instances <b>${(s.instances ?? 0).toLocaleString('en-US')}</b>\n` : '') +
       `STATE    <b>${s.mounted ? 'RIDING' : 'ON FOOT'}</b> · ${s.gait}\n` +
       `SPEED    <b>${s.speed.toFixed(1)} m/s</b> (${kmh} km/h)\n` +
+      (s.footDebug ? `${s.footDebug}\n` : '') +
       `POS      x ${s.x.toFixed(1)} · y ${s.y.toFixed(1)} · z ${s.z.toFixed(1)}`;
   }
 }

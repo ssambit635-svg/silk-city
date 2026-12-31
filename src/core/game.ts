@@ -46,6 +46,7 @@ export class Game {
   private debugAcc = 0;
   private mounted = false;
   private disposed = false;
+  private showFeet = false; // dev key V: foot positions + drift in overlay
 
   private tmpFwd = new THREE.Vector3();
   private tmpRight = new THREE.Vector3();
@@ -97,6 +98,7 @@ export class Game {
     this.debug = new DebugOverlay(document.getElementById('debug')!);
     this.input.onToggleDebug = () => this.debug.toggle();
     window.addEventListener('keydown', this.onQualityKey);
+    window.addEventListener('keydown', this.onFootKey);
     initTouch(this.input);
 
     window.addEventListener('resize', this.onResize);
@@ -106,6 +108,11 @@ export class Game {
 
   private onQualityKey = (e: KeyboardEvent) => {
     if (e.code === 'KeyP') this.applyQuality(nextQuality(this.qualityName));
+  };
+
+  /** Dev key: show foot positions + planted drift in the debug overlay. */
+  private onFootKey = (e: KeyboardEvent) => {
+    if (e.code === CONFIG.playerAnim.footKey) this.showFeet = !this.showFeet;
   };
 
   /** Live preset switch (P key) — only count/distance/shadow/pixel-ratio change. */
@@ -200,6 +207,7 @@ export class Game {
     this.sky.tick(dt); // cloud drift
     this.follow.update(this.tmpFocus, this.mounted, lookDX, lookDY, dt, this.heights);
     this.sky.updateShadowFocus(this.tmpFocus);
+    this.player.setLookTarget(this.follow.camera.position); // eyes seek camera <5 m
 
     // Debug overlay at ~10 Hz (text churn every frame is wasteful).
     this.debugAcc += dt;
@@ -218,10 +226,11 @@ export class Game {
         instances: this.chunks.stats.instances + this.grass.tuftCount + this.flowers.flowerCount,
         speed,
         mounted: this.mounted,
-        gait: this.mounted ? this.horse.gait : this.player.grounded ? (speed > 5 ? 'sprinting' : speed > 0.6 ? 'walking' : 'standing') : 'jumping',
+        gait: this.mounted ? this.horse.gait : this.player.animLabel,
         x: this.mounted ? this.horse.pos.x : actor.x,
         y: this.mounted ? this.horse.pos.y : actor.y,
         z: this.mounted ? this.horse.pos.z : actor.z,
+        footDebug: this.showFeet && !this.mounted ? this.player.footDebugText() : undefined,
       });
     }
 
@@ -233,6 +242,7 @@ export class Game {
     cancelAnimationFrame(this.raf);
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onQualityKey);
+    window.removeEventListener('keydown', this.onFootKey);
     this.input.dispose();
     this.renderer.dispose();
   }

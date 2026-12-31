@@ -24,6 +24,43 @@ export const CONFIG = {
     jumpVelocity: 6.4,
     turnRate: 14, // rad/s facing damp on foot
   },
+  playerAnim: {
+    // Samurai character + locomotion (src/player/player.ts). EVERY animation
+    // value lives here: gait strides/duty, leans, arm swing, IK reach, cloth
+    // lag, blink/gaze timing. The movement physics in CONFIG.player (speeds,
+    // accel, gravity, jump) is unchanged — the gait phase is driven by the
+    // distance actually travelled so planted feet do not slide.
+    detail: 2.5, // kit person() sculpt resolution (tris budget ~15k total)
+    blendTime: 0.25, // state-blend seconds (idle<->walk<->sprint, land settle)
+    walkStride: 2.2, // metres travelled per full gait cycle (2 steps)
+    sprintStride: 3.55,
+    dutyWalk: 0.28, // fraction of cycle a foot spends planted (jog-like: the
+    dutySprint: 0.19, // game walk speed 4.4 m/s is already a jog)
+    stepHeightWalk: 0.09, // swing-foot ground clearance (m)
+    stepHeightSprint: 0.24,
+    stanceWidth: 0.115, // half distance between planted feet (m)
+    ankleHeight: 0.09, // ankle joint height above ground when flat (m)
+    turnStepRadius: 0.38, // yaw travel converted to gait distance per radian
+    settlePhaseSpeed: 1.15, // m/s of phase advance while stopping mid-swing
+    counterRotate: 0.105, // shoulder-vs-hip counter-rotation (rad ≈ 6°)
+    leanWalk: 0.05, // torso forward lean (rad)
+    leanSprint: 0.20, // ≈11° at sprint
+    armSwingWalk: 0.5, // shoulder swing amplitude (rad)
+    armSwingSprint: 0.38,
+    armLag: 0.35, // arm swing phase lag behind the legs (rad)
+    elbowWalk: -0.38, // forearm bend (negative = forward/up)
+    elbowSprint: -1.42, // ≈81° at sprint
+    hipDropWalk: 0.045, // hip height drop over the stance leg (m)
+    hipDropSprint: 0.075,
+    breathPeriod: 4, // seconds per breath cycle
+    breathRise: 0.022, // chest rise (m)
+    landDip: 0.075, // hip dip on landing (m)
+    landTime: 0.22, // landing recovery seconds
+    blinkMin: 2, blinkMax: 6, // seconds between blinks
+    blinkDuration: 0.12, // seconds closed
+    eyeCameraRange: 5, // within this distance (m) the eyes seek the camera
+    footKey: 'KeyV', // dev key: foot positions + drift in the debug overlay
+  },
   horse: {
     walkSpeed: 2.6,
     trotSpeed: 7.2,

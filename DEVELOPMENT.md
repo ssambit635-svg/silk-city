@@ -610,6 +610,54 @@ count follows preset (2,400 low ↔ 16,000 high), chunk instances
 `tsc` clean, build passes. Screenshot confirmation from the user's
 same position is the remaining Done-check (browser-only).
 
+## Phase 1.17 — real animated samurai player (replaces capsule placeholder)
+
+`src/player/player.ts` rewritten around the vendored kit `person()` sculpt
+(1.8 m skinned human, named bones) dressed to the four-view reference sheet:
+topknot + hairpin + temple strands, stubble beard shell + moustache, brows,
+blinking/gazing eyes, navy wrapped coat, lamellar shoulder guards (3 tiers),
+forearm guards, knee/shin guards with blue cord bands, leather chest plate
+(open front) + diagonal strap, rope belt with 3-segment free ends, wide
+trousers with dusty gathered hems, bare feet + straw sandals, katana slung
+diagonally on the back, short sword at the left hip (left hand rests toward
+its grip at idle). Canvas-procedural textures: skin pores/redness, cloth
+folds, scuffed leather, lamellar lacing/rivets, combed hair. Kit boots/soles
+and duplicated hair-shell layers are trimmed after build; sculpt detail 2.5
+keeps the whole character at **13,098 triangles** (budget ~15k), shadow
+casting on. If the sculpt ever throws, the old capsule builds as fallback.
+
+Movement physics is byte-for-byte the previous logic (speeds, accel, jump,
+slope slowdown, obstacle push-out, horse mounting). Only presentation is
+new, all values in `CONFIG.playerAnim`:
+- **Foot-locked gait**: two-bone IK with world-space foot plants. The gait
+  phase advances by centimetres actually travelled (+ turning), so a planted
+  foot's target never moves in world space. Landing spots are predicted from
+  velocity/stride/duty; hips drop over the stance leg (and dip further via a
+  reach-assist on slopes) so plants stay reachable.
+- States idle/walk/jog-sprint/turn/jump/land blend over ~0.25 s: hip sway +
+  drop over the standing leg, ~6° shoulder-vs-hip counter-rotation, lagged
+  arm counter-swing, sprint lean ~11° with elbows bent ~81°, foot roll
+  (heel-strike -> flat -> toe-off) and slope-aligned stance feet, air tuck/
+  reach by vertical velocity, landing dip + arm flare.
+- **Eyes**: blink every 2-6 s for 120 ms (lid squash, visible at phone
+  size), saccadic small jumps, and gaze that seeks the camera inside 5 m
+  and drifts back beyond it.
+- **Cloth**: belt ends are spring-lagged chains driven by acceleration,
+  speed and vertical velocity; they settle at rest. Swords and trouser hems
+  sway subtly. Riding pose straddles the horse with hands to the reins.
+- **Dev key V**: debug overlay shows both foot world positions and the
+  planted drift in cm. The overlay STATE line now reports the animation
+  label (idle/walking/sprinting/turning/jumping/landing/riding).
+
+Verified headless (tsx simulation, 24 checks): rig/bones present, tris
+13,098 < 15k, all meshes cast shadows, height 1.83 m, idle feet steady,
+**planted-foot drift 0.00 cm** through walk (4.4 m/s), sprint (8.6 m/s) and
+slope walking (target error ~0 too), turn/jump/land labels fire, blink
+closes the eye (lid scale 0.09), gaze seeks then releases the camera,
+riding leg/shin angles correct, dismount returns to idle. Existing world
+harness still 28/28; `tsc` clean, build passes. Front/side/back screenshot
+comparison against the sheet is the remaining check (needs a browser).
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water
