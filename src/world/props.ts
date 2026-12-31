@@ -298,7 +298,15 @@ export function buildProps(
   // Phase 1.20 DEM mode: streamed chunks scatter the forest/rocks (10 km
   // window); villages come from the timber-house builder. The procedural
   // scatter + legacy huts below remain the no-DEM fallback, unchanged.
-  if (DEM_ACTIVE) return buildVillages(heights, scene);
+  if (DEM_ACTIVE) {
+    try {
+      return buildVillages(heights, scene);
+    } catch (err) {
+      // A village-builder fault must NEVER take the whole game down (black
+      // page): log it and fall through to the legacy scatter + huts below.
+      console.error('[props] buildVillages failed — legacy fallback:', err);
+    }
+  }
   const obstacles: CircleObstacle[] = [];
   const rnd = mulberry32(CONFIG.world.seed * 31 + 7);
   const half = CONFIG.world.size / 2 - 60;

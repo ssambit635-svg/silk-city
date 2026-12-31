@@ -173,12 +173,22 @@ export class Game {
     }
   }
 
+  private errLogAt = 0;
+  private logLoopError(err: unknown): void {
+    const now = performance.now();
+    if (now - this.errLogAt > 2000) {
+      this.errLogAt = now;
+      console.error('[game] frame error (continuing):', err);
+    }
+  }
+
   private loop = () => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
     const dt = Math.min(this.clock.getDelta(), 0.05);
     if (dt > 0) this.fpsEma += (1 / dt - this.fpsEma) * 0.06;
 
+    try {
     this.input.update();
     const [lookDX, lookDY] = this.input.consumeLook();
     const jump = this.input.consumeJump();
@@ -262,7 +272,14 @@ export class Game {
       });
     }
 
-    this.post.render(this.scene, this.follow.camera, this.player.group); // look.check(player) after frame 1
+    } catch (err) {
+      this.logLoopError(err);
+    }
+    try {
+      this.post.render(this.scene, this.follow.camera, this.player.group); // look.check(player) after frame 1
+    } catch (err) {
+      this.logLoopError(err);
+    }
   };
 
   dispose() {
