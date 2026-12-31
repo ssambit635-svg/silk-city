@@ -981,6 +981,31 @@ caught a real roof index bug — double-counted face offset — fixed);
 draw-call estimate 125. `tsc` clean, build clean, dem.bin emitted.
 In-browser visual pass still pending (sandbox has no browser).
 
+## Phase 1.22.1 — never-blank startup hardening (crash report follow-up)
+
+A user report after the 1.22 merge described a crashed/black game with the
+village and camera gone. Investigation: the live production build was fetched
+in a real browser engine and ran correctly (12 houses built, 91 draw calls,
+53 FPS, grounded at spawn) — so the shipped bundle was not deterministically
+broken; the symptom matches a stale cached page from the deploy moment
+pointing at dead hashed assets (or a device-specific failure). Either way,
+every silent-black-page path is now closed:
+
+- `vercel.json`: `no-cache` on `/` + `index.html` (browsers always revalidate
+  the entry page after a deploy); hashed `/assets/*` are immutable.
+- `main.ts`: `new Game()` wrapped in try/catch → visible error overlay with
+  the exact fault + hard-refresh hint, instead of a silent black page. A 12 s
+  DEM-stall timeout boots the procedural fallback rather than hanging forever.
+- `props.ts`: the DEM village builder is wrapped — any fault there logs and
+  falls back to the legacy scatter/huts; a village bug can never again take
+  the whole game down.
+- `game.ts` loop: update and render are fault-isolated (throttled logging);
+  a per-frame exception can no longer freeze the screen or kill the loop.
+- Headless scene audit (new): every village mesh checked for null/empty
+  geometry, non-finite positions/bounds — 42 meshes, ~668k tris, all clean;
+  InstancedMesh bounding spheres verified village-centred (culling ruled out).
+- Village suite + browser-branch simulation + `tsc` + build all pass.
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water
