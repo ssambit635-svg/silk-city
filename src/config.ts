@@ -79,6 +79,9 @@ export const CONFIG = {
     playbackRateMax: 1.7,
     idleTrimStart: 0.55, // Fight-Idle->Standing clip: keep the standing tail
     ikGroundRayLength: 4, // metres below a foot bone searched for terrain
+    footPlantEnter: 0.05, // ankle this close (m) to ground height -> plant locks
+    footPlantExit: 0.2, // ankle rises this far above rest height (m) -> plant releases
+    footLiftRelease: 0.08, // ankle rises this far above its rolling stance level (m) -> releases (crouched-walk shuffle steps lift only ~14 cm)
   },
   horse: {
     walkSpeed: 2.6,

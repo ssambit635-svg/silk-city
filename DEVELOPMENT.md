@@ -697,7 +697,7 @@ stylised low-poly at game distance; the back is covered by coat + chest
 plate (sheet shows a bare back — the armour requirement wins); the chest
 panel edge is visible where skin meets wrap cloth.
 
-## Phase 1.19 — Mixamo character integration (loader ready, assets pending upload)
+## Phase 1.19 — Mixamo character integration (assets in repo, real clips playing)
 
 `src/player/mixamo.ts` + Player wiring: loads the Mixamo GLB with
 GLTFLoader and the in-place FBX clips with FBXLoader through one
@@ -711,17 +711,25 @@ matches ground speed. Clip -> state mapping (exact filenames expected in
 idle (standing tail looped), `Crouched Walking.fbx` -> walk, `Sprint.fbx`
 -> run (slowed) + sprint, `Walking Left Turn.fbx` / `Running Right
 Turn.fbx` -> turn-in-place, `Running Jump.fbx` -> jump, `Sprinting
-Forward Roll.fbx` unused. FBX hip position tracks are auto-scaled to the
-GLB skeleton's rest hip height (cm vs m safe). The character is aligned
+Forward Roll.fbx` unused. FBX hip position tracks stay in skeleton units
+(rescaled only on gross unit mismatch) and their XZ travel is pinned to
+the bind spot — the clips turned out to carry forward root travel (see
+fix pass below). The character is aligned
 (toe direction -> +z) and scaled to 1.8 m. Movement physics, controls,
 camera, HUD and world are unchanged; clips are in-place only.
 
-Feet: after `mixer.update()` the Player's world-locked foot plants +
-two-bone IK + hip-lowering (the proven Phase 1.17/1.18 system, now run on
-the Mixamo bones) place the feet; terrain height comes from the
-heightfield (`CONFIG.mixamo.ikGroundRayLength` documents the search
-depth). While airborne the jump clip plays unobstructed. Riding poses
-the Mixamo legs/arms onto the horse after the idle clip.
+Feet (clip-driven, spec step 4): after `mixer.update()` each foot whose
+clip ankle is near ground level locks its world xz as a plant
+(`Player.updateExternalFeet`); two-bone IK holds the ankle over the plant
+at terrain height + measured ankle offset, slope-aware, and hips lower
+when a plant is out of reach. Swing feet keep the clip pose — the samurai
+gait targets do NOT drive Mixamo legs. Plant release uses the foot's
+rolling stance level plus body-relative forward velocity (crouched-walk
+shuffle steps lift the ankle only ~14 cm). Playback rates use per-clip
+speeds MEASURED at load (median stance back-speed: walk 1.13 m/s,
+sprint/run 4.88 m/s; CONFIG nominals are fallbacks). While airborne the
+jump clip plays unobstructed. Riding poses the Mixamo legs/arms onto the
+horse after the idle clip.
 
 Blink method: **eyelid meshes** (small skin-coloured ellipsoids derived
 from the head bone, scaled open<->closed every 2-6 s for 120 ms), unless
@@ -747,6 +755,34 @@ samurai fallback keeps rendering/animating (headless suite 24/24 incl.
 the GLB/FBX into `dist/assets`). Remaining check: in-browser console
 `[mixamo] character ready` line + walk/sprint foot-drift readout (**V**)
 on the real model.
+
+**Post-merge fix pass (real-file headless validation):** the first merged
+build never showed the character — five bugs found by loading the actual
+GLB/FBX through the real pipeline in Node: (1) `trimClipStart` built
+tracks with the wrong constructor signature `(times, values)` instead of
+`(name, times, values)` → undefined values → whole load threw → samurai
+forever; (2) the GLB skeleton is in cm under an 0.01-scaled `FBX_Root`,
+but hips tracks were rescaled by a wrapper-space (metres) ratio → hips
+at 0.01 m, character underground — now parent-space with a
+gross-mismatch band only (pose heights like the crouch must not be
+normalised away, or feet float); (3) leg lengths were raw cm vs IK
+metres — now measured in wrapper space, ankle height measured at bind
+(0.118 m); (4) the FBX clips carry forward root travel in hips XZ (foot
+zRange 1.33 m walk / 2.94 m sprint per loop — NOT in-place as assumed) —
+pinned to bind XZ so clips are truly in-place, Y authored kept; (5)
+Mixamo foot-bone rest orientation is ~(−56°, 0°, 177°), not identity —
+stance foot orientation now composes the slope euler with the measured
+rest pose. Plus the foot-plant redesign above (clip-driven locks instead
+of samurai gait targets, which had a different stride/duty and would
+have stretched/slid the Mixamo legs). Flat-ground plant-lock simulation
+of the exact lock/release logic: walk @1.13 and @2.0 m/s — plants always
+reachable; sprint @4.88 m/s — ≤1 frame at 1.2 cm; sprint @8.6 m/s (rate
+clamped at 1.7 vs 1.76 needed) — ≤1 frame at 3.2 cm. In-browser **V**
+drift readout + phone screenshots still to confirm on the real model.
+(Deployment: Vercel project `silk-city` created and linked to this repo —
+`main` merges now auto-deploy to silk-city.vercel.app. The root-listing
+screenshot that prompted this pass was the pre-merge state; all eight
+files live in `assets/mixamo/` — no re-upload needed.)
 
 ## Phase 1 scope (done criteria)
 

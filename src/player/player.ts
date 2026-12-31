@@ -276,6 +276,12 @@ export interface FootRig {
   preLegQ: THREE.Quaternion;
   preShinQ: THREE.Quaternion;
   preFootQ: THREE.Quaternion;
+  // --- external (Mixamo) clip-driven planting; unused by the samurai rig ---
+  prevFootPos?: THREE.Vector3; // clip ankle world pos last frame
+  hasPrev?: boolean;
+  stanceLock?: boolean; // true while this foot is world-locked in stance
+  clearMin?: number; // rolling minimum ankle clearance (this foot's stance level)
+  footRestQ?: THREE.Quaternion | null; // rest orientation in ikRoot space
 }
 
 interface EyeRig {
@@ -364,6 +370,7 @@ export class Player {
   private ikRoot: THREE.Object3D | null = null;
   private curLegLen1 = 0;
   private curLegLen2 = 0;
+  private extWorldScale = 1; // ext wrapper scale (ikRoot units -> world metres)
 
   // --- samurai animation state ---
   private gaitPhase = 0;
@@ -438,6 +445,7 @@ export class Player {
       this.ikRoot = this.ext.root;
       this.curLegLen1 = this.ext.legLen1;
       this.curLegLen2 = this.ext.legLen2;
+      this.extWorldScale = this.ext.worldScale;
       this.resetFeet(extHeights);
       this.triangleCount = 0;
       this.ext.root.traverse((o) => {
@@ -839,6 +847,9 @@ export class Player {
       foot.targetWorld.y += CONFIG.playerAnim.ankleHeight;
       foot.actualWorld.copy(foot.targetWorld);
       foot.isStance = !foot.swinging;
+      foot.stanceLock = false; // external rig: plants re-lock from the clip
+      foot.hasPrev = false;
+      foot.clearMin = Infinity;
     }
   }
 
@@ -1105,19 +1116,11 @@ export class Player {
       speed: this.speedSm, grounded: this.grounded, sprintHeld: sprint, wishYawDiff, wishLen,
     });
     this.group.updateMatrixWorld(true);
-    this.computeFootTargets(dt, heights, wishLen);
-    this.applyReachAssist(); // external branch: lowers the mixer hips bone
-    this.body.updateMatrixWorld(true);
-    if (this.grounded) {
-      for (const foot of this.activeFeet) {
-        foot.preLegQ.copy(foot.leg.quaternion);
-        foot.preShinQ.copy(foot.shin.quaternion);
-        foot.preFootQ.copy(foot.foot.quaternion);
-      }
-      for (const foot of this.activeFeet) this.solveLegIK(foot);
-    } else {
-      for (const foot of this.activeFeet) foot.isStance = false;
-    }
+    // Clip-driven planting for the external rig (the samurai gait targets
+    // in computeFootTargets must NOT drive Mixamo legs — different gait):
+    // a foot locks to a world plant while its clip pose has it at ground
+    // level, and only locked feet are IK'd. Swing feet keep the clip pose.
+    this.updateExternalFeet(dt, heights);
     this.body.updateMatrixWorld(true);
     for (const foot of this.activeFeet) {
       foot.foot.getWorldPosition(foot.actualWorld);
@@ -1305,10 +1308,95 @@ export class Player {
     void dt;
   }
 
+  /**
+   * External-rig foot planting (spec step 4): after the mixer poses the
+   * body, each foot whose CLIP ankle is near ground level locks its world
+   * xz as a plant; two-bone IK then holds the ankle over that plant (plus
+   * terrain height + ankle offset, slope-aware) until the clip lifts the
+   * foot. Swing feet are never touched — the clip owns them. Hips are
+   * lowered by applyReachAssist when a plant is out of leg reach.
+   */
+  private updateExternalFeet(dt: number, heights: Heightfield) {
+    const ext = this.ext!;
+    const cfg = CONFIG.mixamo;
+    const ankleH = ext.ankleHeight;
+    const dtSafe = Math.max(dt, 0.0001);
+    for (const foot of this.activeFeet) {
+      foot.foot.getWorldPosition(_v1); // clip ankle, world
+      if (!foot.prevFootPos) foot.prevFootPos = new THREE.Vector3();
+      const velY = foot.hasPrev ? (_v1.y - foot.prevFootPos.y) / dtSafe : 0;
+      // Foot velocity relative to the body along facing: ~0 during stance
+      // (playback rate is stride-matched), strongly positive while the foot
+      // swings forward — the robust swing-phase signal even for the low
+      // shuffle steps of the crouched-walk clip.
+      const relFwd = foot.hasPrev
+        ? ((_v1.x - foot.prevFootPos.x) / dtSafe - this.vel.x) * Math.sin(this.yaw)
+          + ((_v1.z - foot.prevFootPos.z) / dtSafe - this.vel.z) * Math.cos(this.yaw)
+        : 0;
+      foot.prevFootPos.copy(_v1);
+      foot.hasPrev = true;
+      if (!this.grounded) {
+        foot.stanceLock = false;
+        foot.isStance = false;
+        foot.targetWorld.copy(_v1);
+        continue;
+      }
+      const clearance = _v1.y - heights.heightAt(_v1.x, _v1.z);
+      // rolling stance level: tracks down instantly, rises slowly. Release
+      // is relative to THIS (crouched-walk steps lift the ankle only ~14 cm,
+      // well under any absolute threshold).
+      if (foot.clearMin === undefined || !Number.isFinite(foot.clearMin)) foot.clearMin = clearance;
+      if (clearance < foot.clearMin) foot.clearMin = clearance;
+      else foot.clearMin += dtSafe * 0.02;
+      if (!foot.stanceLock) {
+        if (clearance < ankleH + cfg.footPlantEnter && velY < 0.8 && relFwd < 0.55) {
+          foot.plant.set(_v1.x, heights.heightAt(_v1.x, _v1.z), _v1.z);
+          foot.plantYaw = this.yaw;
+          foot.stanceLock = true;
+          foot.pendingCapture = true;
+          foot.hasPlantActual = false;
+        }
+      } else if (
+        clearance > foot.clearMin + cfg.footLiftRelease ||
+        clearance > ankleH + cfg.footPlantExit ||
+        (velY > 1.1 && clearance > foot.clearMin + 0.05) ||
+        (relFwd > 0.55 && clearance > foot.clearMin + 0.03)
+      ) {
+        foot.stanceLock = false;
+      }
+      if (foot.stanceLock) {
+        foot.isStance = true;
+        foot.plant.y = heights.heightAt(foot.plant.x, foot.plant.z);
+        foot.targetWorld.set(foot.plant.x, foot.plant.y + ankleH, foot.plant.z);
+        foot.yawOff = wrapPi(foot.plantYaw - this.yaw);
+        heights.normalAt(foot.plant.x, foot.plant.z, _v2);
+        _v2.applyAxisAngle(_v3.set(0, 1, 0), -this.yaw); // normal to model space
+        foot.pitch = clamp(Math.atan2(_v2.z, _v2.y), -0.5, 0.5);
+        foot.roll = clamp(Math.atan2(-_v2.x, _v2.y), -0.4, 0.4);
+      } else {
+        foot.isStance = false;
+        foot.targetWorld.copy(_v1);
+      }
+    }
+    this.applyReachAssist(); // external branch lowers the mixer hips bone
+    this.body.updateMatrixWorld(true);
+    if (this.grounded) {
+      for (const foot of this.activeFeet) {
+        if (!foot.stanceLock) continue;
+        foot.preLegQ.copy(foot.leg.quaternion);
+        foot.preShinQ.copy(foot.shin.quaternion);
+        foot.preFootQ.copy(foot.foot.quaternion);
+        this.solveLegIK(foot);
+      }
+    }
+  }
+
   /** Lower the hips just enough that planted feet stay reachable (slope steps). */
   private applyReachAssist() {
     if (!this.grounded) return;
-    const maxReach = this.curLegLen1 + this.curLegLen2 - 0.015;
+    // curLegLen* are in ikRoot units; world distances need the wrapper scale
+    const unitScale = this.extActive ? this.extWorldScale : 1;
+    const maxReach = (this.curLegLen1 + this.curLegLen2) * unitScale - 0.015;
     let extra = 0;
     for (const foot of this.activeFeet) {
       const planted = foot.isStance || this.idleBlend > 0.4;
@@ -1360,6 +1448,14 @@ export class Player {
     bone.quaternion.copy(_q3);
   }
 
+  /** Set a bone's orientation from a desired model-space quaternion. */
+  private orientBoneQ(bone: THREE.Bone, desiredModelQ: THREE.Quaternion) {
+    bone.parent?.getWorldQuaternion(_q2);
+    this.toModelQuat(_q2, _q3);
+    _q3.invert().multiply(desiredModelQ);
+    bone.quaternion.copy(_q3);
+  }
+
   /** Two-bone IK: hip->knee aim, knee->ankle aim, then foot orientation. */
   private solveLegIK(foot: FootRig) {
     const root = this.ikRoot!;
@@ -1400,8 +1496,15 @@ export class Player {
     this.aimBone(foot.shin, foot.shinDir, _v1);
     foot.shin.updateWorldMatrix(true, true);
 
-    // foot: slope/pitch/yaw orientation in model space
-    this.orientBone(foot.foot, foot.pitch, foot.yawOff, foot.roll);
+    // foot: slope/pitch/yaw orientation in model space. External rigs carry
+    // a rest-orientation offset (Mixamo foot bones are far from identity),
+    // so the slope euler composes with the rig's rest pose instead.
+    if (foot.footRestQ) {
+      _q1.setFromEuler(_euler.set(foot.pitch, foot.yawOff, foot.roll)).multiply(foot.footRestQ);
+      this.orientBoneQ(foot.foot, _q1);
+    } else {
+      this.orientBone(foot.foot, foot.pitch, foot.yawOff, foot.roll);
+    }
   }
 
   /** FK air pose (tuck rising, reach falling), slerped over the IK result. */
