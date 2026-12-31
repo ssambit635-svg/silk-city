@@ -11,9 +11,9 @@ import { CONFIG } from '../../config';
  * DENSE textures — 850 crossed blossom clusters of 0.3–0.6 m cards whose
  * canvas texture packs 100+ tiny five-petal flowers with a soft irregular
  * silhouette, so the crown reads as one soft photographic mass with sky
- * gaps at the rim. Weeping trees carry tapered raceme-textured ribbons
- * (hundreds of tiny purple blooms per strand texture, crossed pairs) plus
- * dense green leaf cards; pines use drooping needle-spray cards in crossed
+ * gaps at the rim. (The pink weeping trees were removed entirely per user
+ * feedback — only the white blossom and pine kinds remain; former weeping
+ * spots now grow blossom.) Pines use drooping needle-spray cards in crossed
  * pairs. Limbs are tapered bent tubes (3 levels) with the kit's CC0
  * `pine_bark` scan. Far LODs fall back to coarse solid puffs (invisible
  * technique at 150 m+). All textures are original canvas art generated at
@@ -274,93 +274,6 @@ function blossomTexture(): THREE.Texture | null {
   return tex;
 }
 
-function racemeTexture(): THREE.Texture | null {
-  if (typeof document === 'undefined') return null;
-  const cnv = document.createElement('canvas');
-  cnv.width = 128;
-  cnv.height = 256;
-  const ctx = cnv.getContext('2d')!;
-  const rnd = mulberry32(881);
-  const top = new THREE.Color('#c08ae4');
-  const bot = new THREE.Color('#7e44bd');
-  const light = new THREE.Color('#dcbcf5');
-  const tmp = new THREE.Color();
-  // Green leaf bits near the top of the strand.
-  for (let i = 0; i < 42; i++) {
-    const y = Math.pow(rnd(), 1.6) * 84;
-    const x = 64 + (rnd() * 2 - 1) * 30;
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rnd() * Math.PI * 2);
-    ctx.fillStyle = rnd() < 0.5 ? 'rgba(96,130,62,0.95)' : 'rgba(118,152,76,0.95)';
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 7 + rnd() * 6, 3.5 + rnd() * 3, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-  // ~950 tiny blooms packed into a tapered column with a soft edge.
-  for (let i = 0; i < 950; i++) {
-    const t = Math.pow(rnd(), 0.85);
-    const y = 2 + t * 252;
-    const halfW = 37 * (1 - t * 0.6) * (0.8 + 0.2 * Math.sin(y * 0.09 + 2.0));
-    const x = 64 + (rnd() * 2 - 1) * halfW;
-    const r = 3.6 + rnd() * 5.2;
-    tmp.copy(top).lerp(bot, t);
-    const roll = rnd();
-    if (roll < 0.18) tmp.lerp(light, 0.65);
-    else if (roll < 0.25) tmp.set('#ffffff');
-    else if (roll < 0.5) tmp.multiplyScalar(0.78);
-    ctx.fillStyle = '#' + tmp.getHexString();
-    ctx.globalAlpha = 0.96;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  const tex = new THREE.CanvasTexture(cnv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-function leafTexture(): THREE.Texture | null {
-  if (typeof document === 'undefined') return null;
-  const cnv = document.createElement('canvas');
-  cnv.width = cnv.height = 256;
-  const ctx = cnv.getContext('2d')!;
-  const rnd = mulberry32(515);
-  const greens = ['#5d7f3e', '#6f9648', '#7fae56', '#67903f', '#86b364', '#547636'];
-  const drawLeaf = (x: number, y: number, col: string, alpha: number) => {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rnd() * Math.PI * 2);
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 13 + rnd() * 13, 6 + rnd() * 6, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  };
-  // Dark backing leaves, then the lit canopy layer.
-  for (let i = 0; i < 44; i++) {
-    const [x, y] = sampleDisc(rnd, 110, 0.7);
-    drawLeaf(x, y, '#3f5c2a', 0.95);
-  }
-  let placed = 0;
-  let guard = 0;
-  while (placed < 85 && guard++ < 500) {
-    const [x, y, rf] = sampleDisc(rnd, 118, 0.6);
-    if (rnd() > 1.18 - rf * 0.8) continue;
-    drawLeaf(x, y, greens[Math.floor(rnd() * greens.length)], 0.96);
-    placed++;
-  }
-  ctx.globalAlpha = 1;
-  const tex = new THREE.CanvasTexture(cnv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
 function needleTexture(): THREE.Texture | null {
   if (typeof document === 'undefined') return null;
   const cnv = document.createElement('canvas');
@@ -394,8 +307,6 @@ function needleTexture(): THREE.Texture | null {
 
 let barkMat: THREE.Material | null = null;
 let blossomCardMat: THREE.MeshStandardMaterial | null = null;
-let racemeMat: THREE.MeshStandardMaterial | null = null;
-let leafCardMat: THREE.MeshStandardMaterial | null = null;
 let needleCardMat: THREE.MeshStandardMaterial | null = null;
 let puffMat: THREE.MeshStandardMaterial | null = null;
 const windMats: THREE.MeshStandardMaterial[] = [];
@@ -456,8 +367,6 @@ function ensureMats() {
     ? surface('pine_bark', { metres: 1.4, tint: '#ffffff', key: 'windisle-bark' })
     : new THREE.MeshStandardMaterial({ color: '#5d4230', roughness: 1 });
   blossomCardMat = cardMaterial(hasDoc ? blossomTexture() : null, 0.38, 0.07, 'blossom', 'up');
-  racemeMat = cardMaterial(hasDoc ? racemeTexture() : null, 0.38, 0.16, 'raceme', 'hang');
-  leafCardMat = cardMaterial(hasDoc ? leafTexture() : null, 0.42, 0.06, 'leaf', 'up');
   needleCardMat = cardMaterial(hasDoc ? needleTexture() : null, 0.3, 0.045, 'needle', 'up');
   puffMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, envMapIntensity: 0.3 });
   patchWind(puffMat, 0.04, 'puff', 'up');
@@ -580,120 +489,6 @@ export function buildBlossomTree(seed: number, lod: TreeLod): TreeBuild {
     placed++;
   }
   return { geometry: mergeParts([trunk, cards]), materials: [barkMat!, blossomCardMat!] };
-}
-
-export function buildWeepingTree(seed: number, lod: TreeLod): TreeBuild {
-  ensureMats();
-  const rnd = mulberry32(seed);
-  const trunk = new Builder();
-  const lean = (rnd() - 0.5) * 0.6;
-  const trunkTop = V(lean * 0.5, 3.5, (rnd() - 0.5) * 0.4);
-  trunk.tube([V(0, -0.3, 0), V(lean * 0.25, 1.7, 0), trunkTop], [0.4, 0.29, 0.19], 7);
-  const ends: BranchEnd[] = [];
-  const maxDepth = lod === 'far' ? 1 : 2;
-  const nStart = lod === 'full' ? 5 : 4;
-  for (let i = 0; i < nStart; i++) {
-    const a = (i / nStart) * Math.PI * 2 + rnd() * 0.8;
-    const dir = V(Math.cos(a) * 0.9, 0.45 + rnd() * 0.2, Math.sin(a) * 0.9).normalize();
-    grow(trunk, trunkTop.clone(), dir, 3.0 + rnd() * 0.7, 0.135, 0, maxDepth, rnd, ends, 0.8);
-  }
-  const col = new THREE.Color();
-  if (lod === 'far') {
-    const fol = new Builder();
-    const base = puffBase();
-    const centre = V(trunkTop.x, trunkTop.y + 1.8, trunkTop.z);
-    const greenA = new THREE.Color('#6d9a49');
-    const greenB = new THREE.Color('#93bd68');
-    const purpleTop = new THREE.Color('#c58ae0');
-    const purpleBot = new THREE.Color('#8a4fc4');
-    for (let i = 0; i < 12; i++) {
-      const off = V(gauss(rnd) * 2.5, gauss(rnd) * 0.85, gauss(rnd) * 2.5);
-      col.copy(greenA).lerp(greenB, rnd());
-      if (rnd() < 0.3) col.lerp(purpleTop, 0.6);
-      const sc = 1.0 + rnd() * 0.5;
-      puffAt(fol, base, centre.clone().add(off), randQuat(rnd), sc, sc * 0.68, sc, col, 0.9 + rnd() * 0.2);
-    }
-    for (let i = 0; i < 8; i++) {
-      const a = rnd() * Math.PI * 2;
-      const p = centre.clone().add(V(Math.cos(a) * 2.6, -0.6 - rnd() * 0.6, Math.sin(a) * 2.6));
-      col.copy(purpleTop).lerp(purpleBot, rnd());
-      puffAt(fol, base, p, new THREE.Quaternion(), 0.38, 1.1 + rnd() * 0.5, 0.38, col, 0.9 + rnd() * 0.2);
-    }
-    return { geometry: mergeParts([trunk, fol]), materials: [barkMat!, puffMat!] };
-  }
-
-  // Anchors: branch ends + a rim ring under the crown edge.
-  const anchors: { pos: V3; out: V3 }[] = [];
-  for (const e of ends) {
-    for (let k = 0; k < 3; k++) {
-      const p = e.pos.clone().addScaledVector(e.dir, (rnd() - 0.3) * 1.5);
-      p.y -= rnd() * 0.4;
-      anchors.push({ pos: p, out: V(e.dir.x, 0, e.dir.z).normalize() });
-    }
-  }
-  const targetStrands = lod === 'full' ? CONFIG.veg.weepingStrandsFull : CONFIG.veg.weepingStrandsMid;
-  while (anchors.length < targetStrands) {
-    const a = rnd() * Math.PI * 2;
-    const r = 2.0 + rnd() * 2.4;
-    anchors.push({
-      pos: V(trunkTop.x + Math.cos(a) * r, trunkTop.y + 2.1 + rnd() * 1.1, trunkTop.z + Math.sin(a) * r),
-      out: V(Math.cos(a), 0, Math.sin(a)),
-    });
-  }
-
-  // Hanging strands: tapered ribbons in crossed pairs, raceme texture.
-  const strands = new Builder();
-  const segs = lod === 'full' ? 5 : 4;
-  const white = new THREE.Color('#ffffff');
-  for (const an of anchors.slice(0, targetStrands)) {
-    const len = 2.6 + rnd() * 2.0;
-    const bow = 0.3 + rnd() * 0.45;
-    const wTop = 0.5 * (0.85 + rnd() * 0.3);
-    const yaw0 = rnd() * Math.PI;
-    col.copy(white).multiplyScalar(0.88 + rnd() * 0.22);
-    for (const planeYaw of [yaw0, yaw0 + 1.25]) {
-      const right = V(Math.cos(planeYaw), 0, -Math.sin(planeYaw));
-      let prevL: V3 | null = null;
-      let prevR: V3 | null = null;
-      for (let sIdx = 0; sIdx <= segs; sIdx++) {
-        const t = sIdx / segs;
-        const centre = an.pos.clone()
-          .addScaledVector(an.out, Math.sin(t * Math.PI * 0.55) * bow)
-          .add(V(0, -len * t, 0));
-        const w = wTop * (1 - t * 0.5) * (1 + 0.18 * Math.sin(t * Math.PI));
-        const L = centre.clone().addScaledVector(right, -w / 2);
-        const R = centre.clone().addScaledVector(right, w / 2);
-        if (prevL && prevR) {
-          const v0 = 1 - (t - 1 / segs);
-          const v1 = 1 - t;
-          strands.tri(prevL, prevR, R, col, [[0, v0], [1, v0], [1, v1]]);
-          strands.tri(prevL, R, L, col, [[0, v0], [1, v1], [0, v1]]);
-        }
-        prevL = L;
-        prevR = R;
-      }
-    }
-  }
-
-  // Soft green leaf cards massing through the crown and strand tops.
-  const leaves = new Builder();
-  const leafTarget = lod === 'full' ? CONFIG.veg.leafCardsFull : CONFIG.veg.leafCardsMid;
-  const crownC = V(trunkTop.x, trunkTop.y + 1.7, trunkTop.z);
-  const purpleTint = new THREE.Color('#c9a3e8');
-  for (let i = 0; i < leafTarget; i++) {
-    let centre: V3;
-    if (rnd() < 0.55 && anchors.length) {
-      const an = anchors[Math.floor(rnd() * anchors.length)];
-      centre = an.pos.clone().add(V(gauss(rnd) * 0.9, gauss(rnd) * 0.7 - 0.2, gauss(rnd) * 0.9));
-    } else {
-      centre = crownC.clone().add(V(gauss(rnd) * 2.6, gauss(rnd) * 1.0, gauss(rnd) * 2.6));
-    }
-    col.setScalar(0.82 + rnd() * 0.35);
-    if (rnd() < 0.18) col.lerp(purpleTint, 0.55);
-    const size = 0.4 + rnd() * 0.3;
-    cardQuad(leaves, centre, size, size * 0.85, rnd() * Math.PI, (rnd() - 0.5) * 1.0, col);
-  }
-  return { geometry: mergeParts([trunk, strands, leaves]), materials: [barkMat!, racemeMat!, leafCardMat!] };
 }
 
 export function buildPineTree(seed: number, lod: TreeLod): TreeBuild {

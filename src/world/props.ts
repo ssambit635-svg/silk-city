@@ -7,7 +7,6 @@ import { nearestPathPoint } from './path';
 import { distToStream } from './heightfield';
 import {
   buildBlossomTree,
-  buildWeepingTree,
   buildPineTree,
   treeDepthMaterial,
   type TreeBuild,
@@ -317,12 +316,10 @@ export function buildProps(
   }
   type TreeKey =
     | 'pineA' | 'pineB' | 'pineC' | 'pineM' | 'pineS'
-    | 'blA' | 'blB' | 'blC' | 'blM' | 'blS'
-    | 'wpA' | 'wpB' | 'wpC' | 'wpM' | 'wpS';
+    | 'blA' | 'blB' | 'blC' | 'blM' | 'blS';
   const treeSpots: Record<TreeKey, Spot[]> = {
     pineA: [], pineB: [], pineC: [], pineM: [], pineS: [],
     blA: [], blB: [], blC: [], blM: [], blS: [],
-    wpA: [], wpB: [], wpC: [], wpM: [], wpS: [],
   };
   const stoneSpots: Spot[] = [];
   const shrubSpots: Spot[] = [];
@@ -345,9 +342,8 @@ export function buildProps(
     const distC = Math.hypot(x, z);
     const band = distC < CONFIG.chunks.treeNearDistance ? 0 : distC < CONFIG.chunks.treeMidDistance ? 1 : 2;
     const pine = y >= CONFIG.props.coniferMinH || (y > 12 && moist > 0.66);
-    // Blossom on open ground; weeping purple where it's wet or streamside.
-    const weep = !pine && rnd() < 0.55 && (distToStream(x, z) < 70 || moist > 0.6);
-    const prefix = pine ? 'pine' : weep ? 'wp' : 'bl';
+    // White blossom trees everywhere on open ground (pink kind removed).
+    const prefix = pine ? 'pine' : 'bl';
     const variant = rnd() < 0.34 ? 'A' : rnd() < 0.5 ? 'B' : 'C';
     const key = (band === 2 ? `${prefix}S` : band === 1 ? `${prefix}M` : `${prefix}${variant}`) as TreeKey;
     treeSpots[key].push({ x, z, y, yaw: rnd() * Math.PI * 2, s });
@@ -517,17 +513,13 @@ export function buildProps(
     scene.add(im);
   };
   const BLOSSOM_SEEDS = [101, 202, 303];
-  const WEEP_SEEDS = [404, 505, 606];
   const PINE_SEEDS = [707, 808, 909];
   const suffixes = ['A', 'B', 'C'] as const;
   BLOSSOM_SEEDS.forEach((sd, i) => scatterTrees(buildBlossomTree(sd, 'full'), treeSpots[`bl${suffixes[i]}` as TreeKey]));
-  WEEP_SEEDS.forEach((sd, i) => scatterTrees(buildWeepingTree(sd, 'full'), treeSpots[`wp${suffixes[i]}` as TreeKey]));
   PINE_SEEDS.forEach((sd, i) => scatterTrees(buildPineTree(sd, 'full'), treeSpots[`pine${suffixes[i]}` as TreeKey]));
   scatterTrees(buildBlossomTree(BLOSSOM_SEEDS[0], 'mid'), treeSpots.blM);
-  scatterTrees(buildWeepingTree(WEEP_SEEDS[0], 'mid'), treeSpots.wpM);
   scatterTrees(buildPineTree(PINE_SEEDS[0], 'mid'), treeSpots.pineM);
   scatterTrees(buildBlossomTree(BLOSSOM_SEEDS[1], 'far'), treeSpots.blS);
-  scatterTrees(buildWeepingTree(WEEP_SEEDS[1], 'far'), treeSpots.wpS);
   scatterTrees(buildPineTree(PINE_SEEDS[1], 'far'), treeSpots.pineS);
   scatter(bushGeometry(false), shrubSpots, 0.05, false, true);
   scatter(bushGeometry(true), berrySpots, 0.05, false, true);

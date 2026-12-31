@@ -6,7 +6,6 @@ import { grassSurface } from '../render/groundMaterials';
 import { mulberry32 } from './props';
 import {
   buildBlossomTree,
-  buildWeepingTree,
   buildPineTree,
   treeDepthMaterial,
   type TreeBuild,
@@ -46,7 +45,7 @@ import {
 
 type Band = 0 | 1 | 2;
 
-type TreeKind = 'pine' | 'blossom' | 'weep';
+type TreeKind = 'pine' | 'blossom';
 interface TreeSpot {
   x: number;
   z: number;
@@ -137,7 +136,6 @@ export class ChunkManager {
     this.treeSets = {
       pine: mkSet(buildPineTree, [707, 808, 909]),
       blossom: mkSet(buildBlossomTree, [101, 202, 303]),
-      weep: mkSet(buildWeepingTree, [404, 505, 606]),
     };
     this.nearRocks = [buildBoulder(11), buildBoulder(23), buildBoulder(47)];
     this.farRock = buildFarRock(71);
@@ -347,7 +345,7 @@ export class ChunkManager {
     const rnd = mulberry32(chunkSeed(cx, cz));
     const trees: TreeSpot[] = [];
     let attempts = 0;
-    while (trees.length < 140 && attempts++ < 560) {
+    while (trees.length < 175 && attempts++ < 700) {
       const x = originX + rnd() * size;
       const z = originZ + rnd() * size;
       const h = this.heights.heightAt(x, z);
@@ -358,11 +356,7 @@ export class ChunkManager {
       if (h > 12) accept = Math.max(accept, 0.55); // slope forest is dense
       if (rnd() > accept) continue;
       const pine = h >= CONFIG.props.coniferMinH || (h > 12 && moist > 0.66);
-      const kind: TreeKind = pine
-        ? 'pine'
-        : rnd() < 0.5 && (distToStream(x, z) < 70 || moist > 0.6)
-          ? 'weep'
-          : 'blossom';
+      const kind: TreeKind = pine ? 'pine' : 'blossom';
       trees.push({
         x, z, y: h - 0.06, yaw: rnd() * Math.PI * 2,
         s: 0.95 + rnd() * 0.65, kind, v: Math.floor(rnd() * 3),
@@ -490,7 +484,7 @@ export class ChunkManager {
     chunk.treeMeshes = [];
     chunk.band = band;
     const lod: TreeLod = band === 0 ? 'full' : band === 1 ? 'mid' : 'far';
-    const kinds: TreeKind[] = ['pine', 'blossom', 'weep'];
+    const kinds: TreeKind[] = ['pine', 'blossom'];
     for (const kind of kinds) {
       for (let v = 0; v < 3; v++) {
         const spots = chunk.trees.filter((t) => t.kind === kind && t.v === v);

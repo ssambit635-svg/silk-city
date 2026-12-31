@@ -471,6 +471,35 @@ distance; fps/draw calls with 12k grass + dense trees. If close-up cards
 still read flat, next lever is card count/size balance, NOT a return to
 puffs.
 
+## Phase 1.14 — pink trees removed; tall dense grass; valley filled
+
+User feedback on Phase 1.13 (screenshot): the white blossom trees look
+right and must not be touched, but the pink/purple weeping trees are
+"too much" — remove them entirely. And instead of more tree experiments:
+grass taller + denser everywhere (ground barely visible), and the whole
+valley filled with trees as far as the eye can see.
+
+- **Pink weeping trees deleted** — builder, raceme/leaf textures and
+  materials removed from `src/world/trees/index.ts`; scatter assignments
+  in `props.ts`/`chunks.ts` now grow blossom (or pine on high ground) at
+  those spots. The blossom builder/scatter code is byte-identical
+  (headless: blossom full still 22,125 verts) per instruction.
+- **Grass taller/denser** (latest instruction supersedes the 1.12 freeze):
+  blades 0.85–1.65 m (tuft maxY 1.37 m), 11 blades/tuft, pool 16,000
+  tufts, full density to 42 m thinning to zero at 80 m; wildflowers
+  auto-scale to ~1,333. Same wind/bend/fade shader family, same
+  placement rules (path/water/slope/obstacle avoidance).
+- **Valley filled**: central `props.trees` 2200→3000, chunk trees
+  140→175 per chunk. Instance counts: 36 outer chunks / 9,415 instances
+  at the south focus (was 8,189); central tree meshes 15→10 (weeping
+  gone) at the same draw-call footprint.
+
+Verified headless (23/23; weeping checks removed with the kind):
+blossom/pine LODs unchanged, tuft 198 verts maxY 1.37 m, grass pool
+16,000 recycles around a travelled focus, chunks stream with blossom +
+pine only. `tsc` clean, build passes. Browser fps/draw calls to confirm
+on the user's phone (screenshot showed 145 calls at 1.13 density).
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water

@@ -54,7 +54,7 @@ export const CONFIG = {
     extent: 95, // orthographic half-extent around the focus point
   },
   props: {
-    trees: 2200,
+    trees: 3000, // valley filled with trees far and wide
     rocks: 340,
     shrubs: 650, // bushes at the mountain base / forest edge
     berryShrubs: 130, // red-berry bushes near the valley floor
@@ -77,10 +77,10 @@ export const CONFIG = {
     // straw-yellow tips over olive bases, instanced tufts pooled around the
     // player. Density is full inside denseRadius and thins (shader fade) to
     // zero at radius; far tufts recycle behind the player as they travel.
-    count: 12000, // instanced tufts (density raised; tuft geometry/shader unchanged)
-    bladesPerTuft: 9, // curved blades per tuft (spec 7–12)
-    radius: 62, // metres; grass density reaches zero here
-    denseRadius: 25, // full density inside this; thins smoothly to radius
+    count: 16000, // instanced tufts — dense enough that bare ground barely shows
+    bladesPerTuft: 11, // curved blades per tuft
+    radius: 80, // metres; grass density reaches zero here
+    denseRadius: 42, // full density inside this; thins smoothly to radius
     resscatterDistance: 26, // recycle far tufts when the player moves this far (m)
     windStrength: 0.24, // shader sway amplitude (legacy knob, see grass.ts)
     windSpeed: 1.4, // shader sway speed multiplier
@@ -94,14 +94,10 @@ export const CONFIG = {
     // foliage technique) — many tiny cards, sparse at crown rims:
     blossomClustersFull: 850, // crossed blossom-card clusters per full tree
     blossomClustersMid: 380,
-    weepingStrandsFull: 72, // hanging raceme ribbons per weeping tree (spec 40–80)
-    weepingStrandsMid: 48,
-    leafCardsFull: 420, // green leaf cards mingled in the weeping crown
-    leafCardsMid: 220,
     pineRingsFull: 15, // drooping needle-card rings
     pineRingsMid: 10,
-    grassHeightMin: 0.55, // metres, shortest blade in a tuft
-    grassHeightMax: 1.15, // metres, tallest blade in a tuft
+    grassHeightMin: 0.85, // metres, shortest blade in a tuft (tall meadow grass)
+    grassHeightMax: 1.65, // metres, tallest blade in a tuft
     wildflowerEvery: 12, // ~1 flowering sprig per this many tufts
     treeFullM: 60, // player-distance tree LOD: full detail inside this (chunks)
     treeMidM: 150, // simplified 3D crown to here; coarse puffs beyond
