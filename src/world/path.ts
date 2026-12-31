@@ -1,12 +1,14 @@
 /*
  * The dirt path network (XZ waypoints, metres).
  *
- * One main route: south coast → village green → west forest huts → NW spur.
- * Two branches off the village: NE toward the rocky ridge base, SE to the
- * coastal huts. Terrain colouring (worn dirt + slight depression), grass
- * bare-patches and hut orientation all query this one definition.
+ * Procedural mode: one main route south coast → village green → west forest
+ * huts → NW spur, plus NE and SE branches. DEM mode (Phase 1.20): routes are
+ * replaced at startup by the DEM-derived village connector paths baked into
+ * assets/terrain/dem.json (see heightfield.ts applyDemMode). Terrain
+ * colouring (worn dirt + slight depression), grass bare-patches and hut
+ * orientation all query this one definition.
  */
-export const PATH_ROUTES: [number, number][][] = [
+let PATH_ROUTES: [number, number][][] = [
   // main: south coast → village → forest huts → NW spur
   [
     [8, 300],
@@ -42,6 +44,11 @@ export const PATH_ROUTES: [number, number][][] = [
     [258, 210],
   ],
 ];
+
+/** DEM mode: swap in the elevation-derived routes (called once at startup). */
+export function setPathRoutes(routes: [number, number][][]) {
+  if (Array.isArray(routes) && routes.length) PATH_ROUTES = routes;
+}
 
 function distToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const abx = bx - ax;

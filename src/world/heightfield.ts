@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { CONFIG, clamp, smoothstep } from '../config';
+import { CONFIG, clamp, lerp, smoothstep } from '../config';
+import { DEM_RAW, loadDemData, sampleDem, setCameraFar } from './demdata';
+import { setPathRoutes } from './path';
 
 /*
  * Procedural island heightfield.
@@ -53,8 +55,9 @@ export function detailNoise(x: number, z: number): number {
 
 /** Meadow stream: from the north headwall, winding through the valley
  *  floor to the south lake. Terrain is carved along it; a water ribbon
- *  follows the same points (see terrain.ts). */
-export const STREAM_POINTS: [number, number][] = [
+ *  follows the same points (see terrain.ts). In DEM mode this is replaced
+ *  by the elevation-derived lowest path (see applyDemMode below). */
+export let STREAM_POINTS: [number, number][] = [
   [-30, -620],
   [40, -480],
   [-20, -320],
@@ -92,16 +95,138 @@ export function distToStream(x: number, z: number): number {
   return best;
 }
 
+/* ---------------- DEM mode (Phase 1.20) ----------------
+ * When assets/terrain/dem.bin + dem.json load successfully, heights come
+ * from the real Camiguin ASTER elevation (30 m pixels) with small-scale
+ * noise between DEM points, a shallow carve along the DEM-derived lowest
+ * river path, and flattened village pads. Everything else (biome bands,
+ * treeline) rescales to real-elevation heights via BIOME. Any load failure
+ * leaves DEM_ACTIVE false and the procedural valley untouched. */
+
+export let DEM_ACTIVE = false;
+
+/** Height-band thresholds for biome colouring + vegetation placement.
+ *  Procedural defaults reproduce the approved Phase 1.14 look exactly;
+ *  DEM mode overrides them for real elevations (0..1620 m). */
+export const BIOME = {
+  rockH0: 50, rockH1: 92, // above this band: bare rock even on gentle faces
+  screeH0: 35, screeH1: 70, // scree fans creep in on mid slopes
+  crestH0: 85, crestH1: 160, // pale crest rock on gentle high faces
+  treeLine: CONFIG.props.treeLineH, // above: bare rock, no trees
+  coniferMin: CONFIG.props.coniferMinH, // above: pines take over
+  forestBase: 12, // above: slope forest reads dense
+};
+
+/** Grass placement height cap (62 m procedural; treeline-ish in DEM mode). */
+export let GRASS_MAX_H = 62;
+
+/** Switch every consumer to DEM mode. Called once from main after load. */
+export function applyDemMode(): boolean {
+  if (!DEM_RAW) return false;
+  const meta = DEM_RAW.meta;
+  DEM_ACTIVE = true;
+  STREAM_POINTS = meta.river;
+  setCameraFar(12000);
+  const spawn = CONFIG.spawn as { x: number; z: number };
+  spawn.x = meta.spawn.x;
+  spawn.z = meta.spawn.z;
+  (CONFIG.world as { bound: number }).bound = CONFIG.terrain.dem.bound;
+  setPathRoutes(meta.pathRoutes);
+  Object.assign(BIOME, {
+    rockH0: 800, rockH1: 1180,
+    screeH0: 420, screeH1: 720,
+    crestH0: 1080, crestH1: 1500,
+    treeLine: 1220, coniferMin: 420, forestBase: 150,
+  });
+  GRASS_MAX_H = 1150;
+  console.info(
+    `[dem] real elevation active: ${meta.w}x${meta.h}px @${meta.pxScale} m, ` +
+    `peak ${meta.peak.h} m, river ${meta.river.length} pts, villages ${meta.villages.length}`,
+  );
+  return true;
+}
+
+/** Startup entry (main.ts): load DEM if present; never throws. */
+export async function initDemHeightfield(): Promise<void> {
+  try {
+    if (await loadDemData()) applyDemMode();
+    else console.info('[dem] no DEM assets found — procedural valley fallback');
+  } catch {
+    console.info('[dem] DEM load failed — procedural valley fallback');
+  }
+}
+
+/** Chamfer distance (metres) to the river polyline, on the DEM grid. */
+function buildRiverDistGrid(w: number, h: number, px: number): Float32Array {
+  const dist = new Float32Array(w * h).fill(1e9);
+  const river = STREAM_POINTS;
+  const mark = (x: number, z: number) => {
+    const ix = Math.round(x / px + (w - 1) / 2);
+    const iz = Math.round(z / px + (h - 1) / 2);
+    if (ix >= 0 && ix < w && iz >= 0 && iz < h) dist[iz * w + ix] = 0;
+  };
+  for (let i = 0; i < river.length - 1; i++) {
+    const [ax, az] = river[i];
+    const [bx, bz] = river[i + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    const steps = Math.max(1, Math.ceil(len / 12));
+    for (let k = 0; k <= steps; k++) mark(ax + ((bx - ax) * k) / steps, az + ((bz - az) * k) / steps);
+  }
+  const diag = px * Math.SQRT2;
+  for (let pass = 0; pass < 3; pass++) {
+    for (let j = 0; j < h; j++) {
+      for (let i = 0; i < w; i++) {
+        const idx = j * w + i;
+        let v = dist[idx];
+        if (i > 0) v = Math.min(v, dist[idx - 1] + px);
+        if (j > 0) {
+          v = Math.min(v, dist[idx - w] + px);
+          if (i > 0) v = Math.min(v, dist[idx - w - 1] + diag);
+          if (i < w - 1) v = Math.min(v, dist[idx - w + 1] + diag);
+        }
+        dist[idx] = v;
+      }
+    }
+    for (let j = h - 1; j >= 0; j--) {
+      for (let i = w - 1; i >= 0; i--) {
+        const idx = j * w + i;
+        let v = dist[idx];
+        if (i < w - 1) v = Math.min(v, dist[idx + 1] + px);
+        if (j < h - 1) {
+          v = Math.min(v, dist[idx + w] + px);
+          if (i < w - 1) v = Math.min(v, dist[idx + w + 1] + diag);
+          if (i > 0) v = Math.min(v, dist[idx + w - 1] + diag);
+        }
+        dist[idx] = v;
+      }
+    }
+  }
+  return dist;
+}
+
 export class Heightfield {
   readonly size = CONFIG.world.size; // central valley square (legacy terrain mesh extent)
-  /** Baked grid covers the expanded world: 4096 m across at the same 8 m step. */
-  readonly gridHalf = 2048;
-  private readonly n = 513; // (4096 / 8) + 1 — central points land on the same values as before
+  /** Baked grid half-extent (m). Procedural: 2048 (4096 m across at 8 m step).
+   *  DEM mode: covers the full ~10 km elevation window at the same 8 m step. */
+  readonly gridHalf: number;
+  private readonly n: number;
   private grid: Float32Array;
   private moistureGrid: Float32Array;
   private readonly seed = CONFIG.world.seed;
 
   constructor() {
+    if (DEM_ACTIVE && DEM_RAW) {
+      const step = 8;
+      const extent = (DEM_RAW.meta.w - 1) * CONFIG.terrain.dem.pxScale;
+      this.n = Math.floor(extent / step) + 1;
+      this.gridHalf = ((this.n - 1) * step) / 2;
+      this.grid = new Float32Array(this.n * this.n);
+      this.moistureGrid = new Float32Array(this.n * this.n);
+      this.bakeDemGrid();
+      return;
+    }
+    this.n = 513; // (4096 / 8) + 1 — central points land on the same values as before
+    this.gridHalf = 2048;
     this.grid = new Float32Array(this.n * this.n);
     this.moistureGrid = new Float32Array(this.n * this.n);
     const half = this.gridHalf;
@@ -113,6 +238,73 @@ export class Heightfield {
         this.moistureGrid[j * this.n + i] = this.analyticMoisture(x, z);
       }
     }
+  }
+
+  /** Bake the DEM grid: bilinear elevation x exaggeration + small-scale
+   *  noise between DEM points + shallow river carve + village pad flatten.
+   *  Moisture: wet near the river, drier with altitude, patchy fBm. */
+  private bakeDemGrid() {
+    const meta = DEM_RAW!.meta;
+    const dem = CONFIG.terrain.dem;
+    const exagg = dem.verticalExaggeration;
+    const riverDist = buildRiverDistGrid(meta.w, meta.h, meta.pxScale);
+    const sampleRiverDist = (x: number, z: number): number => {
+      const gx = clamp(x / meta.pxScale + (meta.w - 1) / 2, 0, meta.w - 1.001);
+      const gz = clamp(z / meta.pxScale + (meta.h - 1) / 2, 0, meta.h - 1.001);
+      const ix = Math.floor(gx);
+      const iz = Math.floor(gz);
+      const fx = gx - ix;
+      const fz = gz - iz;
+      const i00 = iz * meta.w + ix;
+      const a = riverDist[i00];
+      const b = riverDist[i00 + 1];
+      const c = riverDist[i00 + meta.w];
+      const d = riverDist[i00 + meta.w + 1];
+      return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
+    };
+    // Village pads: flattened building ground (no floating houses downstream).
+    const pads = meta.villages.map((v) => {
+      const h =
+        (sampleDem(v.x, v.z) + sampleDem(v.x - 15, v.z) + sampleDem(v.x + 15, v.z) +
+          sampleDem(v.x, v.z - 15) + sampleDem(v.x, v.z + 15)) / 5;
+      return { x: v.x, z: v.z, h: h * exagg };
+    });
+    const [padInner, padOuter] = dem.padRadius;
+    const [carveH0, carveH1] = dem.carveFadeH;
+    const half = this.gridHalf;
+    const t0 = performance.now();
+    for (let j = 0; j < this.n; j++) {
+      for (let i = 0; i < this.n; i++) {
+        const x = -half + (i / (this.n - 1)) * half * 2;
+        const z = -half + (j / (this.n - 1)) * half * 2;
+        const base = sampleDem(x, z) * exagg;
+        const rd = sampleRiverDist(x, z);
+        // Small-scale noise between DEM points (big shape from data untouched).
+        let h = base + (fbm(x * 0.02 + 7.7, z * 0.02, this.seed + 77, 3) - 0.5) * 2 * dem.noiseAmp;
+        // Shallow carved river along the lowest path; fades out high up.
+        const carveFall = 1 - smoothstep(carveH0, carveH1, base);
+        h -= dem.carveDepth * smoothstep(11, 3.5, rd) * carveFall;
+        h -= 0.45 * smoothstep(19, 9, rd) * carveFall;
+        // Village pads: gentle bench so houses sit solid.
+        for (const pad of pads) {
+          const d = Math.hypot(x - pad.x, z - pad.z);
+          if (d < padOuter) h = lerp(h, pad.h, smoothstep(padOuter, padInner, d) * 0.94);
+        }
+        // Ocean apron: feather the window borders down to seabed so the
+        // elevation window reads as island-in-sea (edge-clamped samples
+        // beyond the grid then continue ocean, never a stretched plateau).
+        const edgeDist = Math.min(half - Math.abs(x), half - Math.abs(z));
+        if (edgeDist < 260) h = lerp(-4 * exagg, h, smoothstep(0, 260, edgeDist));
+        this.grid[j * this.n + i] = h;
+        const moist =
+          0.3 +
+          (fbm(x * 0.0009 + 31, z * 0.0009, this.seed + 21, 3) - 0.5) * 0.8 +
+          Math.exp(-(rd * rd) / 6050) * 0.5 -
+          smoothstep(300, 1150, h) * 0.38;
+        this.moistureGrid[j * this.n + i] = clamp(moist, 0, 1);
+      }
+    }
+    console.info(`[dem] baked ${this.n}x${this.n} grid in ${Math.round(performance.now() - t0)} ms`);
   }
 
   private analyticMoisture(x: number, z: number): number {
@@ -232,14 +424,16 @@ export class Heightfield {
 
   heightAt(x: number, z: number): number {
     // Inside the baked grid: fast bilinear. Beyond it (chunk generation far
-    // ahead): evaluate the analytic extension directly.
-    if (Math.abs(x) > this.gridHalf || Math.abs(z) > this.gridHalf) return this.extendedHeight(x, z);
+    // ahead): evaluate the analytic extension directly. DEM mode: the grid
+    // covers the whole elevation window; sample() edge-clamps beyond it
+    // (seabed/ocean rim), so the extension is never consulted.
+    if (!DEM_ACTIVE && (Math.abs(x) > this.gridHalf || Math.abs(z) > this.gridHalf)) return this.extendedHeight(x, z);
     return this.sample(this.grid, x, z);
   }
 
   /** 0 = arid, 1 = lush. Drives grass colour and forest density. */
   moistureAt(x: number, z: number): number {
-    if (Math.abs(x) > this.gridHalf || Math.abs(z) > this.gridHalf) return this.analyticMoisture(x, z);
+    if (!DEM_ACTIVE && (Math.abs(x) > this.gridHalf || Math.abs(z) > this.gridHalf)) return this.analyticMoisture(x, z);
     return this.sample(this.moistureGrid, x, z);
   }
 

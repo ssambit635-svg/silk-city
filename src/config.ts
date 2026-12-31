@@ -11,6 +11,22 @@ export const CONFIG = {
     waterLevel: 0,
     bound: 2000, // soft world bound for actors (metres from centre) — ~2 km of walking from spawn
   },
+  terrain: {
+    // Real-elevation terrain (Phase 1.20): assets/terrain/dem.bin + dem.json
+    // (Camiguin ASTER GDEM 30 m — see README.md attribution). One DEM pixel =
+    // 30 world units (1 unit = 1 m). Missing/corrupt files fall back to the
+    // procedural valley automatically; nothing else changes.
+    dem: {
+      enabled: true,
+      pxScale: 30, // metres between DEM pixels in world units
+      verticalExaggeration: 1.0, // scales DEM heights (1.0 = true elevation)
+      noiseAmp: 0.35, // metres of small-scale noise between DEM points
+      carveDepth: 2.0, // river channel carve along the DEM-derived lowest path
+      carveFadeH: [350, 650] as const, // carve fades out between these heights
+      padRadius: [28, 55] as const, // village pad flatten: full-flat core → blend edge (m)
+      bound: 5600, // actor soft bound in DEM mode (radial, metres)
+    },
+  },
   day: {
     // 0..1 : 0.25 = sunrise, 0.5 = noon, 0.75 = sunset, 0 / 1 = midnight.
     // Change this one value to jump to any time of day.

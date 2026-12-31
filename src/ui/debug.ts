@@ -8,6 +8,7 @@ export interface DebugStats {
   frameMs?: number; // frame time in ms
   drawCalls?: number;
   chunks?: number; // loaded outer chunks
+  houses?: number; // timber houses built in the villages (Phase 1.20)
   instances?: number; // visible instances (chunks + grass pool)
   postMs?: number; // cinematic chain cost (ms); undefined = post off
   postLabel?: string;
@@ -51,6 +52,7 @@ export class DebugOverlay {
       (s.drawCalls !== undefined ? `DRAW     calls <b>${s.drawCalls}</b>\n` : '') +
       (s.postMs !== undefined ? `POST     <b>${s.postLabel ?? 'grade+bloom'}</b> ${s.postMs.toFixed(1)} ms\n` : '') +
       (s.chunks !== undefined ? `CHUNKS   loaded <b>${s.chunks}</b> · instances <b>${(s.instances ?? 0).toLocaleString('en-US')}</b>\n` : '') +
+      (s.houses !== undefined ? `HOUSES   built <b>${s.houses}</b>\n` : '') +
       `STATE    <b>${s.mounted ? 'RIDING' : 'ON FOOT'}</b> · ${s.gait}\n` +
       `SPEED    <b>${s.speed.toFixed(1)} m/s</b> (${kmh} km/h)\n` +
       (s.footDebug ? `${s.footDebug}\n` : '') +

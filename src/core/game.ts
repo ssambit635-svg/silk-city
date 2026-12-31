@@ -32,6 +32,7 @@ export class Game {
   private horse: Horse;
   private sky: Sky;
   private obstacles: CircleObstacle[];
+  private houses = 0; // timber houses built (debug overlay)
   private grass: GrassField;
   private flowers: FlowerField;
   private qualityName: QualityName;
@@ -73,6 +74,7 @@ export class Game {
     this.terrain = buildTerrain(this.heights, this.scene);
     const props = buildProps(this.heights, this.scene);
     this.obstacles = props.obstacles;
+    this.houses = props.houses;
     this.grass = buildGrass(this.heights, this.obstacles, this.scene);
     this.flowers = buildFlowers(this.heights, this.scene);
     this.chunks = new ChunkManager(this.heights, this.scene);
@@ -223,6 +225,7 @@ export class Game {
         postMs: this.post.active ? this.post.costMs : undefined,
         postLabel: this.post.bloomEnabled ? 'look' : 'look (no bloom)',
         chunks: this.chunks.stats.loaded,
+        houses: this.houses,
         instances: this.chunks.stats.instances + this.grass.tuftCount + this.flowers.flowerCount,
         speed,
         mounted: this.mounted,
