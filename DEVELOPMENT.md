@@ -920,6 +920,67 @@ colliders, grounded/glued/respawn/bound) ALL PASS. `tsc` clean, build clean,
 `dem.bin` emitted. In-browser visual/draw-call confirmation still pending
 (sandbox has no browser).
 
+## Phase 1.22 — one Japanese feudal village (minka cluster, shrine, paddies)
+
+Replaces the Phase 1.20 scattered ring clusters (15 houses, 3 villages) with
+ONE designed village at the spawn settlement, per the redesign brief. The
+other two DEM villages are now empty clearings at the path ends (expansion =
+later clusters). Scope: architecture/layout/visuals only; physics pass
+untouched except reuse of its colliders.
+
+**Layout** (`computeVillageLayout` in heightfield.ts, baked into the DEM
+grid by `applyVillageShaping`): main road along the valley at the spawn
+village (flattened to a smoothed DEM profile, route 0 re-anchored onto it
+for the dirt tint), 12 houses on the east slope in two rows facing the road
+(front row p=+11.5 m, raised back row p=+24 m, each on its own level pad),
+terraced rice paddies below the road to the west (zone u -105..105 m,
+p -13..-128 m, quantized into 1 m terrace steps with mud-bank risers in the
+bake), shrine on the SE knoll (~182 m, searched procedurally on the DEM)
+reached by a 170 m S-curve stone-step path from the road (torii at the
+foot, dry-stone walls flanking, toro pairs). Cedar ring + maples at the
+shrine, extra maples at the steps foot, one persimmon by a front cottage.
+
+**Architecture** (houses.ts rewrite, same instancing infra): three minka
+types (farmhouse 7.2x4.6 thatch, cottage 5.4x4.2 tile, longhouse 8.6x4.8
+thatch) + shrine hall. Irimoya roofs built parametrically — steep upper
+slopes (43 deg thatch / 40 deg tile) over a flared hip skirt, deep
+1.1-1.35 m eaves with visible rafter ends, small gable triangles tucked
+under the hip surface, ridge beam + onigawara ends; canvas thatch texture
+gained darker weathering bands. Walls: posts/beams dark wood, lower
+weathered plank band, warm plaster infill (moss-tinted on the north side),
+full shoji fronts with warm paper glow, engawa ~1 m with railing + stone
+entrance steps, stone plinth (floor +0.48 m). Per-house variation: yaw/
+scale jitter + instance tint (incl. occasional mossy tint) instead of the
+old second geometry variant. Props: toro lanterns (1.2 m) at every door and
+along the steps/shrine, chozuya basin with bamboo spout at the shrine,
+rice-drying racks, firewood, barrels, hanging herbs; bamboo plot fences
+with entrance gaps (gaps derived from the steps polyline crossings so the
+shrine path is never fenced off), split-wood rear fence, dry-stone walls.
+Paddy water: one merged spring-water mesh over the flat terrace cells +
+instanced rice seedlings. Village trees merged into a single mesh.
+
+**Colliders** (Phase 1.21 system): house body + front-wall OBBs with door
+gap + porch-rail segments, fence/wall OBBs, torii pillar circles, shrine
+hall OBB, toro/chozuya/tree circles. Stone steps and paddy banks are
+walkable by design (baked terrain, no colliders).
+
+**Draw calls**: houses are 18 instanced part meshes scene-wide (6 parts x
+3 types, one variant) + 6 prop meshes; fences/steps/walls/torii merged
+into 2 world meshes; shrine 7 static meshes; trees 1; paddy water + rice
+2. Headless scene-graph estimate on low (excl. player/sky/post passes):
+~125 calls with 26 chunks loaded — overlay DRAW line is the in-browser
+proof.
+
+Headless verification (Vite SSR, DEM injected): layout (12 flat pads,
+road profile deviation <=0.62 m, paddy profile steps 171->162 m, steps
+170 m path max grade 0.10); houses=12; 599 village colliders; house OBB
+ejection; player blocked by front wall at wall+radius exactly; shrine
+reachable on foot following the steps (0 falls); paddy crossing walkable
+(0 falls, 0.00 m deviation); geometry finite + no NaN normals (the check
+caught a real roof index bug — double-counted face offset — fixed);
+draw-call estimate 125. `tsc` clean, build clean, dem.bin emitted.
+In-browser visual pass still pending (sandbox has no browser).
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water
