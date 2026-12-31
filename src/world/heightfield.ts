@@ -132,6 +132,23 @@ export function applyDemMode(): boolean {
   spawn.z = meta.spawn.z;
   (CONFIG.world as { bound: number }).bound = CONFIG.terrain.dem.bound;
   setPathRoutes(meta.pathRoutes);
+  // Phase 1.22: single Japanese village layout at the spawn village —
+  // road flattening, house pads, paddy terraces and the shrine-steps
+  // corridor are baked into the grid (see computeVillageLayout +
+  // applyVillageShaping). Route 0 is re-anchored onto the village road.
+  VILLAGE_LAYOUT = computeVillageLayout();
+  if (VILLAGE_LAYOUT) {
+    const routes = meta.pathRoutes.map((r) => r.slice());
+    const tail: [number, number][] = [];
+    let started = false;
+    for (const pt of routes[0]) {
+      const dO = Math.hypot(pt[0] - VILLAGE_LAYOUT.ox, pt[1] - VILLAGE_LAYOUT.oz);
+      if (!started && dO > 185) started = true;
+      if (started) tail.push(pt);
+    }
+    routes[0] = [...VILLAGE_LAYOUT.roadPts.map((p) => [p.x, p.z] as [number, number]), ...tail];
+    setPathRoutes(routes);
+  }
   Object.assign(BIOME, {
     rockH0: 800, rockH1: 1180,
     screeH0: 420, screeH1: 720,
@@ -202,6 +219,224 @@ function buildRiverDistGrid(w: number, h: number, px: number): Float32Array {
     }
   }
   return dist;
+}
+
+
+/* ---------------- Phase 1.22 single village layout ----------------
+ * One Japanese farming village at the spawn village (meta.villages[0]):
+ * main road along the valley (smoothed route head), 12 minka on the east
+ * slope facing the road in two rows, terraced paddies west below the road
+ * down to the river, shrine on the SE knoll reached by stone steps.
+ * Local frame: u along the road (heading north), p across (+ = house /
+ * shrine side east, - = paddy side west). The bake flattens road, house
+ * pads, shrine pad and quantizes paddy terraces into the height grid;
+ * houses.ts builds everything on top of these exact coordinates.
+ */
+
+export const HOUSE_DIMS = [
+  { w: 7.2, d: 4.6, porch: 1.1, roof: 'thatch' as const },
+  { w: 5.4, d: 4.2, porch: 0.9, roof: 'tile' as const },
+  { w: 8.6, d: 4.8, porch: 1.0, roof: 'thatch' as const },
+];
+
+export interface VillageHouseSpot {
+  x: number; z: number; yaw: number; type: number;
+  u: number; p: number; padH: number; scale: number;
+  w: number; d: number; porch: number;
+}
+export interface VillageLayout {
+  ox: number; oz: number; // frame origin (spawn village centre)
+  ux: number; uz: number; // along-road unit vector
+  px: number; pz: number; // across-road unit vector (+ = houses/shrine)
+  roadPts: { x: number; z: number; e: number }[];
+  houses: VillageHouseSpot[];
+  shrine: { x: number; z: number; yaw: number; padH: number };
+  stepsPts: { x: number; z: number; e: number }[];
+  paddy: { u0: number; u1: number; p0: number; p1: number; stepH: number };
+  treeSpots: { kind: 'cedar' | 'maple' | 'persimmon'; x: number; z: number; yaw: number; s: number }[];
+}
+export let VILLAGE_LAYOUT: VillageLayout | null = null;
+
+function discAvg(x: number, z: number, r: number): number {
+  let sum = sampleDem(x, z);
+  let n = 1;
+  for (let k = 0; k < 8; k++) {
+    const a = (k / 8) * Math.PI * 2;
+    sum += sampleDem(x + Math.cos(a) * r, z + Math.sin(a) * r);
+    n++;
+  }
+  for (let k = 0; k < 4; k++) {
+    const a = (k / 4) * Math.PI * 2 + 0.4;
+    sum += sampleDem(x + Math.cos(a) * r * 0.55, z + Math.sin(a) * r * 0.55);
+    n++;
+  }
+  return sum / n;
+}
+
+function smoothProfile(pts: { x: number; z: number; e: number }[]): void {
+  for (let pass = 0; pass < 2; pass++) {
+    const src = pts.map((p) => p.e);
+    for (let i = 0; i < pts.length; i++) {
+      const a = src[Math.max(0, i - 1)];
+      const b = src[i];
+      const c = src[Math.min(pts.length - 1, i + 1)];
+      pts[i].e = (a + 2 * b + c) / 4;
+    }
+  }
+}
+
+function computeVillageLayout(): VillageLayout | null {
+  const meta = DEM_RAW?.meta;
+  if (!meta || !meta.villages.length) return null;
+  const exagg = CONFIG.terrain.dem.verticalExaggeration;
+  const O = meta.villages[0];
+  const route0 = meta.pathRoutes[0] ?? [];
+  // Along-road direction from the route head.
+  let ux = 0;
+  let uz = -1;
+  const ahead = route0[Math.min(3, route0.length - 1)];
+  if (ahead) {
+    const dx = ahead[0] - O.x;
+    const dz = ahead[1] - O.z;
+    const len = Math.hypot(dx, dz);
+    if (len > 10) { ux = dx / len; uz = dz / len; }
+  }
+  const px = -uz;
+  const pz = ux;
+  const at = (u: number, p: number) => ({ x: O.x + ux * u + px * p, z: O.z + uz * u + pz * p });
+  let seed = 90210;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // Road: gentle S-curve through the village, profile from smoothed DEM.
+  const roadPts: { x: number; z: number; e: number }[] = [];
+  for (let s = -150; s <= 150; s += 10) {
+    const pos = at(s, 5 * Math.sin(s * 0.018 + 0.4));
+    roadPts.push({ x: pos.x, z: pos.z, e: discAvg(pos.x, pos.z, 17) * exagg });
+  }
+  smoothProfile(roadPts);
+  const roadAt = (u: number) => {
+    const t = (u + 150) / 10;
+    const i = Math.max(0, Math.min(roadPts.length - 2, Math.floor(t)));
+    const f = Math.max(0, Math.min(1, t - i));
+    const a = roadPts[i];
+    const b = roadPts[i + 1];
+    return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f, e: a.e + (b.e - a.e) * f };
+  };
+
+  // Houses: front row along the road + raised back row on the slope.
+  const yawBase = Math.atan2(-px, -pz); // local +Z (door front) faces the road (-p)
+  const houses: VillageHouseSpot[] = [];
+  const rows: { p: number; us: number[]; types: number[] }[] = [
+    { p: 11.5, us: [-99, -66, -33, 0, 33, 66, 99], types: [0, 1, 2, 0, 1, 2, 0] },
+    { p: 24, us: [-82, -49, -16, 17, 50], types: [1, 2, 0, 1, 2] },
+  ];
+  for (const row of rows) {
+    row.us.forEach((u0, i) => {
+      const type = row.types[i];
+      const u = u0 + (rng() - 0.5) * 5;
+      const p = row.p + (rng() - 0.5) * 1.8;
+      const c = at(u, p);
+      const dims = HOUSE_DIMS[type];
+      houses.push({
+        x: c.x, z: c.z,
+        yaw: yawBase + (rng() - 0.5) * 0.09,
+        type, u, p,
+        padH: discAvg(c.x, c.z, 7) * exagg,
+        scale: 0.96 + rng() * 0.1,
+        w: dims.w, d: dims.d, porch: dims.porch,
+      });
+    });
+  }
+
+  // Shrine knoll: search the SE slope for elevated, gentle ground.
+  let best: { cost: number; x: number; z: number; e: number } | null = null;
+  for (let u = -170; u <= -85; u += 5) {
+    for (let p = 115; p <= 215; p += 5) {
+      const c = at(u, p);
+      const e = discAvg(c.x, c.z, 8) * exagg;
+      const sx = Math.abs(discAvg(c.x + ux * 18, c.z + uz * 18, 4) - discAvg(c.x - ux * 18, c.z - uz * 18, 4));
+      const sz = Math.abs(discAvg(c.x + px * 18, c.z + pz * 18, 4) - discAvg(c.x - px * 18, c.z - pz * 18, 4));
+      const slope = ((sx + sz) * exagg) / 36;
+      const cost = Math.abs(e - 189) + slope * 55 + Math.hypot(u + 80, p) * 0.012;
+      if (!best || cost < best.cost) best = { cost, x: c.x, z: c.z, e };
+    }
+  }
+  if (!best) return null;
+  const shrinePos = { x: best.x, z: best.z };
+  const roadFoot = roadAt(-80);
+  const faceDx = roadFoot.x - shrinePos.x;
+  const faceDz = roadFoot.z - shrinePos.z;
+  const faceLen = Math.hypot(faceDx, faceDz) || 1;
+  const shrineYaw = Math.atan2(faceDx / faceLen, faceDz / faceLen);
+  const shrine = {
+    x: shrinePos.x, z: shrinePos.z, yaw: shrineYaw,
+    padH: discAvg(shrinePos.x, shrinePos.z, 7) * exagg,
+  };
+
+  // Stone-steps path: road -> shrine front, one gentle S-curve.
+  const frontX = shrinePos.x + (faceDx / faceLen) * 5.5;
+  const frontZ = shrinePos.z + (faceDz / faceLen) * 5.5;
+  const ctrlX = (roadFoot.x + frontX) / 2 + (faceDz / faceLen) * 16;
+  const ctrlZ = (roadFoot.z + frontZ) / 2 - (faceDx / faceLen) * 16;
+  const pathLen = Math.hypot(frontX - roadFoot.x, frontZ - roadFoot.z);
+  const nSteps = Math.max(10, Math.ceil(pathLen / 7));
+  const stepsPts: { x: number; z: number; e: number }[] = [];
+  for (let i = 0; i <= nSteps; i++) {
+    const t = i / nSteps;
+    const a = (1 - t) * (1 - t);
+    const b = 2 * (1 - t) * t;
+    const c = t * t;
+    const x = a * roadFoot.x + b * ctrlX + c * frontX;
+    const z = a * roadFoot.z + b * ctrlZ + c * frontZ;
+    stepsPts.push({ x, z, e: discAvg(x, z, 5) * exagg });
+  }
+  smoothProfile(stepsPts);
+  stepsPts[0].e = roadFoot.e;
+  stepsPts[stepsPts.length - 1].e = discAvg(frontX, frontZ, 5) * exagg;
+
+  // Village trees: cedars around the shrine, maples by the steps/road,
+  // one persimmon by the cottage at front-row index 1.
+  const treeSpots: VillageLayout['treeSpots'] = [];
+  const distToSteps = (x: number, z: number) =>
+    Math.min(...stepsPts.map((s) => Math.hypot(s.x - x, s.z - z)));
+  for (let k = 0; k < 9; k++) {
+    const a = rng() * Math.PI * 2;
+    const r = 13 + rng() * 14;
+    const x = shrinePos.x + Math.cos(a) * r;
+    const z = shrinePos.z + Math.sin(a) * r;
+    if (distToSteps(x, z) < 7) continue;
+    treeSpots.push({ kind: 'cedar', x, z, yaw: rng() * Math.PI * 2, s: 0.95 + rng() * 0.5 });
+  }
+  const mapleAt = (u: number, p: number) => {
+    const c = at(u, p);
+    treeSpots.push({ kind: 'maple', x: c.x, z: c.z, yaw: rng() * Math.PI * 2, s: 0.9 + rng() * 0.35 });
+  };
+  mapleAt(-72, 8); // near the steps foot
+  mapleAt(-88, 10);
+  {
+    const top = stepsPts[stepsPts.length - 2];
+    treeSpots.push({ kind: 'maple', x: top.x - 4.5, z: top.z + 2, yaw: rng() * Math.PI * 2, s: 1.0 });
+    treeSpots.push({ kind: 'maple', x: top.x + 3.5, z: top.z - 3.5, yaw: rng() * Math.PI * 2, s: 0.85 });
+  }
+  {
+    const h = houses[1];
+    treeSpots.push({
+      kind: 'persimmon',
+      x: h.x - px * (h.d / 2 + h.porch + 2.6) + ux * 2.2,
+      z: h.z - pz * (h.d / 2 + h.porch + 2.6) + uz * 2.2,
+      yaw: rng() * Math.PI * 2, s: 1.0,
+    });
+  }
+
+  return {
+    ox: O.x, oz: O.z, ux, uz, px, pz,
+    roadPts, houses, shrine, stepsPts,
+    paddy: { u0: -105, u1: 105, p0: -128, p1: -13, stepH: 1.0 },
+    treeSpots,
+  };
 }
 
 export class Heightfield {
@@ -304,7 +539,106 @@ export class Heightfield {
         this.moistureGrid[j * this.n + i] = clamp(moist, 0, 1);
       }
     }
+    // Phase 1.22 village shaping (road, house pads, shrine pad + steps
+    // corridor, paddy terraces) — local pass over the village bbox only.
+    if (VILLAGE_LAYOUT) this.applyVillageShaping(VILLAGE_LAYOUT);
     console.info(`[dem] baked ${this.n}x${this.n} grid in ${Math.round(performance.now() - t0)} ms`);
+  }
+
+
+  /**
+   * Phase 1.22: carve the single Japanese village into the baked grid.
+   * Road flattened to its smoothed profile, house/shrine pads levelled,
+   * steps corridor smoothed, paddy zone quantized into 1 m terraces
+   * (risers read as mud banks; the 8 m grid makes them walkable ramps).
+   * Only the ~800 m bbox around the village is touched.
+   */
+  private applyVillageShaping(L: VillageLayout) {
+    const { n } = this;
+    const half = this.gridHalf;
+    const step = (2 * half) / (n - 1);
+    const nearest = (pts: readonly { x: number; z: number; e: number }[], x: number, z: number) => {
+      let bestD = Infinity;
+      let bestE = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const len2 = abx * abx + abz * abz || 1e-9;
+        let t = ((x - a.x) * abx + (z - a.z) * abz) / len2;
+        t = Math.max(0, Math.min(1, t));
+        const d = Math.hypot(x - (a.x + abx * t), z - (a.z + abz * t));
+        if (d < bestD) {
+          bestD = d;
+          bestE = a.e + (b.e - a.e) * t;
+        }
+      }
+      return { d: bestD, e: bestE };
+    };
+    // Signed distance to an oriented rect (negative inside). dx along the
+    // rect's local X, dz along local Z with z in [-zBack, zFront].
+    const rectSdf = (dx: number, dz: number, hw: number, zBack: number, zFront: number) => {
+      const ex = Math.abs(dx) - hw;
+      let ez: number;
+      if (dz > zFront) ez = dz - zFront;
+      else if (dz < -zBack) ez = -zBack - dz;
+      else ez = -Math.min(dz + zBack, zFront - dz);
+      if (ex <= 0 && ez <= 0) return Math.max(ex, ez);
+      return Math.hypot(Math.max(ex, 0), Math.max(ez, 0));
+    };
+    const R = 400;
+    const i0 = Math.max(0, Math.floor((L.ox - R + half) / step));
+    const i1 = Math.min(n - 1, Math.ceil((L.ox + R + half) / step));
+    const j0 = Math.max(0, Math.floor((L.oz - R + half) / step));
+    const j1 = Math.min(n - 1, Math.ceil((L.oz + R + half) / step));
+    const sFwd = { x: Math.sin(L.shrine.yaw), z: Math.cos(L.shrine.yaw) };
+    const sRight = { x: Math.cos(L.shrine.yaw), z: -Math.sin(L.shrine.yaw) };
+    const pz = L.paddy;
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const x = -half + i * step;
+        const z = -half + j * step;
+        const idx = j * n + i;
+        let h = this.grid[idx];
+        const du = (x - L.ox) * L.ux + (z - L.oz) * L.uz;
+        const dp = (x - L.ox) * L.px + (z - L.oz) * L.pz;
+        const rd = nearest(L.roadPts, x, z);
+        if (rd.d < 9) h = lerp(h, rd.e, smoothstep(9, 3.2, rd.d) * 0.95);
+        const st = nearest(L.stepsPts, x, z);
+        if (st.d < 3.4) h = lerp(h, st.e, 0.5 * smoothstep(3.4, 1.1, st.d));
+        {
+          const dx = (x - L.shrine.x) * sRight.x + (z - L.shrine.z) * sRight.z;
+          const dz = (x - L.shrine.x) * sFwd.x + (z - L.shrine.z) * sFwd.z;
+          const sd = rectSdf(dx, dz, 6.5, 5, 5.5);
+          if (sd < 4) h = lerp(h, L.shrine.padH, 0.97 * smoothstep(4, -0.5, sd));
+        }
+        for (const hs of L.houses) {
+          const dxw = x - hs.x;
+          const dzw = z - hs.z;
+          if (Math.abs(dxw) > 14 || Math.abs(dzw) > 14) continue;
+          const fx = Math.sin(hs.yaw);
+          const fz = Math.cos(hs.yaw);
+          const rx = Math.cos(hs.yaw);
+          const rz = -Math.sin(hs.yaw);
+          const sd = rectSdf(
+            dxw * rx + dzw * rz, dxw * fx + dzw * fz,
+            hs.w / 2 + 2.0, hs.d / 2 + 1.6, hs.d / 2 + hs.porch + 2.0,
+          );
+          if (sd < 4) h = lerp(h, hs.padH, 0.97 * smoothstep(4, -0.5, sd));
+        }
+        if (du > pz.u0 - 6 && du < pz.u1 + 6 && dp > pz.p0 - 6 && dp < pz.p1 + 6) {
+          const fz =
+            smoothstep(pz.u0 - 6, pz.u0 + 3, du) * smoothstep(pz.u1 + 6, pz.u1 - 3, du) *
+            smoothstep(pz.p0 - 6, pz.p0 + 3, dp) * smoothstep(pz.p1 + 6, pz.p1 - 3, dp);
+          if (fz > 0) {
+            const snapped = Math.round(h / pz.stepH) * pz.stepH;
+            h = lerp(h, snapped, 0.82 * fz);
+          }
+        }
+        this.grid[idx] = h;
+      }
+    }
   }
 
   private analyticMoisture(x: number, z: number): number {
