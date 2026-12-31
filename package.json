@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173",
-    "test": "tsx test/map.test.ts && tsx test/combat.test.ts && tsx test/waves.test.ts && tsx test/economy.test.ts && tsx test/phase2.test.ts && tsx test/phase3.test.ts"
+    "test": "tsx test/map.test.ts && tsx test/combat.test.ts && tsx test/waves.test.ts && tsx test/economy.test.ts && tsx test/phase2.test.ts && tsx test/phase3.test.ts && tsx test/phase4.test.ts"
   },
   "dependencies": {
     "three": "^0.188.0"

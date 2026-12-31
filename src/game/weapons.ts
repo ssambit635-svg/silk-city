@@ -28,7 +28,7 @@ export interface WeaponDef {
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   bow: { id: 'bow', name: 'YUMI BOW', damage: 110, headshotMul: 2.2, cooldown: 0.7, mag: 0, reloadTime: 0, price: 0 },
   rifle: { id: 'rifle', name: 'TANEGASHIMA', damage: 130, headshotMul: 2.2, cooldown: 0.65, mag: 8, reloadTime: 1.9, price: 500 },
-  katana: { id: 'katana', name: 'KATANA', damage: 170, headshotMul: 1, cooldown: 0.45, mag: 0, reloadTime: 0, price: 750 },
+  katana: { id: 'katana', name: 'KATANA', damage: 55, headshotMul: 1, cooldown: 0.45, mag: 0, reloadTime: 0, price: 750 },
 };
 
 export const HEAD_R = 0.27;
@@ -137,6 +137,26 @@ export function katanaTargets(
   return hits;
 }
 
+export type KatanaSwingKind = 'light1' | 'light2' | 'finisher' | 'heavy' | 'spin';
+
+export interface KatanaSwingDef {
+  duration: number; // s
+  hitT: number; // normalized moment the blade passes (hit registers)
+  damage: number;
+  range: number;
+  minDot: number; // arc tightness (-1 = full 360 for spin)
+  knock: number;
+}
+
+/** GoT-style katana swings. Light tap = combo chain, hold = heavy, full charge = spin. */
+export const KATANA_SWINGS: Record<KatanaSwingKind, KatanaSwingDef> = {
+  light1: { duration: 0.30, hitT: 0.38, damage: 55, range: 2.0, minDot: 0.32, knock: 3 },
+  light2: { duration: 0.30, hitT: 0.38, damage: 55, range: 2.0, minDot: 0.32, knock: 3 },
+  finisher: { duration: 0.44, hitT: 0.45, damage: 95, range: 2.1, minDot: 0.25, knock: 5 },
+  heavy: { duration: 0.54, hitT: 0.42, damage: 115, range: 2.2, minDot: 0.28, knock: 6 },
+  spin: { duration: 0.55, hitT: 0.32, damage: 140, range: 2.3, minDot: -1, knock: 5 },
+};
+
 /* ---------------- viewmodels + firing state ---------------- */
 
 export interface FireContext {
@@ -154,6 +174,8 @@ export interface FireContext {
   adsMul?: number;
   /** Bow only: spawn a physical arrow projectile (Game provides ArrowManager). */
   onArrowFire?(from: THREE.Vector3, dir: THREE.Vector3, speed: number, damageMul: number): void;
+  /** Katana: a swing just started (Game plays the per-kind whoosh). */
+  onKatanaSwing?(kind: KatanaSwingKind): void;
 }
 
 export class WeaponSystem {
@@ -167,6 +189,22 @@ export class WeaponSystem {
   private reloading = 0;
   private recoil = 0;
   private swingT = 0;
+  // katana GoT-style state machine
+  private katanaPhase: 'idle' | 'hold' | 'swing' = 'idle';
+  private katanaHoldT = 0;
+  private katanaChargeAmt = 0; // 0..1 while holding past the heavy threshold
+  private katanaGlow = 0;
+  private swingKind: KatanaSwingKind = 'light1';
+  private swingHitDone = false;
+  private pendingSwingHit: KatanaSwingKind | null = null;
+  private comboIndex = 0; // next light = light1(0) / light2(1) / finisher(2)
+  private comboT = 0; // seconds left to continue the combo chain
+  private timeAcc = 0;
+  private katanaTip: THREE.Object3D | null = null;
+  private katanaBase: THREE.Object3D | null = null;
+  private katanaBladeMats: THREE.MeshStandardMaterial[] = [];
+  private trailMesh: THREE.Mesh | null = null;
+  private trailPts: { tip: THREE.Vector3; base: THREE.Vector3; age: number }[] = [];
   private flashT = 0;
   private swayX = 0;
   private swayY = 0;
@@ -185,6 +223,7 @@ export class WeaponSystem {
     drawHand: THREE.Group;
   } | null = null;
   private customBow: THREE.Group | null = null;
+  private katanaHolder: THREE.Group | null = null;
 
   private rig = new THREE.Group();
   private models: Record<WeaponId, THREE.Group> = {} as Record<WeaponId, THREE.Group>;
@@ -192,7 +231,7 @@ export class WeaponSystem {
   private flash!: THREE.Mesh;
   private flashLight!: THREE.PointLight;
 
-  constructor(camera: THREE.Camera) {
+  constructor(private camera: THREE.Camera) {
     this.rig.position.set(0.27, -0.26, -0.55);
     camera.add(this.rig);
     this.models.bow = this.buildBow();
@@ -214,6 +253,7 @@ export class WeaponSystem {
 
     this.showOnly('bow');
     this.tryLoadCustomBow();
+    this.buildTrail();
   }
 
   private mat(color: string, roughness = 0.8, metalness = 0) {
@@ -440,21 +480,136 @@ export class WeaponSystem {
 
   private buildKatana(): THREE.Group {
     const g = new THREE.Group();
-    const wrap = this.mat('#1f2733', 0.9);
-    const steel = this.mat('#c7cfd6', 0.22, 0.9);
-    const brass = this.mat('#a37f33', 0.4, 0.8);
-    // held angled: blade up-forward from lower right
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.26, 8), wrap);
-    handle.rotation.x = Math.PI / 2 - 0.5;
-    handle.position.set(0, -0.02, 0.14);
-    g.add(handle);
-    const guard = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.016, 12), brass);
-    guard.rotation.x = Math.PI / 2 - 0.5;
-    guard.position.set(0, 0.045, 0.02);
-    g.add(guard);
-    const blade = this.bx(0.012, 0.05, 0.82, steel, 0, 0.32, -0.38, g);
-    blade.rotation.x = -0.5;
-    g.rotation.set(0.25, 0.15, 0.35);
+    const steel = this.mat('#d3dae1', 0.32, 0.88);
+    const steelDark = this.mat('#aeb8c2', 0.4, 0.85);
+    const brass = this.mat('#b08a3e', 0.35, 0.85);
+    const wrapBase = this.mat('#20262f', 0.9);
+    const wrapRed = this.mat('#a02c20', 0.85);
+    const wrapRed2 = this.mat('#7e241a', 0.85);
+    const skin = this.mat('#c98d5f', 0.75);
+    const sleeveMat = this.mat('#33415e', 0.95);
+    const sayaMat = this.mat('#2b2118', 0.55);
+    const cordMat = this.mat('#232a35', 0.9);
+
+    // ---- sword group: +Y = pommel -> tip, flat faces +-Z, edge toward +X ----
+    const sword = new THREE.Group();
+
+    // handle (tsuka): dark core + criss-cross red wrap knots (pixel diamonds)
+    this.bx(0.042, 0.27, 0.028, wrapBase, 0, 0.145, 0, sword);
+    for (let i = 0; i < 6; i++) {
+      const knot = this.bx(0.052, 0.03, 0.036, i % 2 ? wrapRed : wrapRed2, 0, 0.045 + i * 0.042, 0, sword);
+      knot.rotation.z = i % 2 ? 0.55 : -0.55;
+    }
+    const pommel = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.02, 10), brass);
+    pommel.position.y = 0.005;
+    sword.add(pommel);
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.018, 10), brass);
+    collar.position.y = 0.285;
+    sword.add(collar);
+
+    // tsuba: gold guard disc
+    const tsuba = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.014, 14), brass);
+    tsuba.position.y = 0.302;
+    tsuba.scale.set(1, 1, 0.82);
+    sword.add(tsuba);
+
+    // blade: chained segments curving toward the spine (-X), tapering, pixel edge highlight
+    let parent: THREE.Object3D = sword;
+    let y = 0.31;
+    const segLens = [0.13, 0.13, 0.12, 0.12, 0.11, 0.10];
+    segLens.forEach((len, i) => {
+      const joint = new THREE.Group();
+      joint.position.set(0, y, 0);
+      joint.rotation.z = 0.045 * i; // progressive curve (sori)
+      parent.add(joint);
+      const w = 0.046 - i * 0.0032;
+      this.bx(w, len, 0.0085, i % 2 ? steel : steelDark, 0, len / 2, 0, joint);
+      if (i < 4) this.bx(0.007, len * 0.92, 0.0095, steel, w / 2 - 0.004, len / 2, 0, joint); // bright edge strip
+      parent = joint;
+      y = len;
+    });
+    const tip = this.bx(0.02, 0.09, 0.008, steel, -0.004, 0.12, 0, parent);
+    tip.rotation.z = 0.5;
+    this.katanaBladeMats = [steel, steelDark];
+    const baseAnchor = new THREE.Object3D();
+    baseAnchor.position.set(0, 0.33, 0);
+    sword.add(baseAnchor);
+    this.katanaBase = baseAnchor;
+    const tipAnchor = new THREE.Object3D();
+    tipAnchor.position.set(0, 0.17, 0);
+    parent.add(tipAnchor);
+    this.katanaTip = tipAnchor;
+
+    // ---- right hand gripping the handle + sleeve toward the camera ----
+    const hand = new THREE.Group();
+    sword.add(hand);
+    this.bx(0.075, 0.14, 0.042, skin, 0.042, 0.135, 0.028, hand); // palm back
+    for (let i = 0; i < 4; i++) {
+      const fy = 0.195 - i * 0.038;
+      const f1 = this.bx(0.026, 0.027, 0.075, skin, -0.014, fy, -0.012, hand);
+      f1.rotation.x = 0.5; // curl around the handle front
+      const f2 = this.bx(0.024, 0.024, 0.055, skin, -0.014, fy - 0.012, -0.052, hand);
+      f2.rotation.x = 1.15;
+    }
+    const thumb = this.bx(0.024, 0.085, 0.026, skin, 0.038, 0.2, -0.008, hand);
+    thumb.rotation.z = -0.35;
+    const sleeveFrom = new THREE.Vector3(0.045, 0.06, 0.035);
+    const sleeveDir = new THREE.Vector3(0.25, -0.3, 1).normalize();
+    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.06, 0.46, 8), sleeveMat);
+    sleeve.position.copy(sleeveFrom).addScaledVector(sleeveDir, 0.23);
+    sleeve.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), sleeveDir);
+    hand.add(sleeve);
+
+    // left hand below the right on the handle (two-handed grip, Dark-Samurai style)
+    const handL = new THREE.Group();
+    sword.add(handL);
+    this.bx(0.072, 0.12, 0.04, skin, -0.04, 0.055, 0.018, handL); // palm back
+    for (let i = 0; i < 4; i++) {
+      const fy = 0.115 - i * 0.033;
+      const f1 = this.bx(0.025, 0.026, 0.07, skin, 0.012, fy, 0.01, handL);
+      f1.rotation.x = -0.5; // curl around the handle (opposite wrap)
+      const f2 = this.bx(0.023, 0.023, 0.05, skin, 0.012, fy - 0.01, 0.045, handL);
+      f2.rotation.x = -1.1;
+    }
+    const thumbL = this.bx(0.023, 0.075, 0.025, skin, -0.034, 0.105, -0.008, handL);
+    thumbL.rotation.z = 0.35;
+    const sleeveFromL = new THREE.Vector3(-0.04, 0.0, 0.02);
+    const sleeveDirL = new THREE.Vector3(-0.2, -0.35, 1).normalize();
+    const sleeveL = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.062, 0.46, 8), sleeveMat);
+    sleeveL.position.copy(sleeveFromL).addScaledVector(sleeveDirL, 0.23);
+    sleeveL.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), sleeveDirL);
+    handL.add(sleeveL);
+
+    // ---- holder: idle FP pose (blade up-right, tip forward) ----
+    const holder = new THREE.Group();
+    holder.position.set(0.30, -0.30, -0.55);
+    holder.rotation.set(-0.30, 0.20, -0.60);
+    holder.add(sword);
+    g.add(holder);
+    this.katanaHolder = holder;
+
+    // ---- scabbard (saya) worn at the hip: static while the sword is drawn ----
+    const saya = new THREE.Group();
+    saya.position.set(-0.18, -0.38, -0.45);
+    saya.rotation.set(0.15, 0.1, 2.25);
+    g.add(saya);
+    let sParent: THREE.Object3D = saya;
+    let sy = 0;
+    [0.3, 0.28, 0.24].forEach((len, i) => {
+      const joint = new THREE.Group();
+      joint.position.set(0, sy, 0);
+      joint.rotation.z = -0.05 * i;
+      sParent.add(joint);
+      this.bx(0.045 - i * 0.004, len, 0.026, sayaMat, 0, len / 2, 0, joint);
+      sParent = joint;
+      sy = len;
+    });
+    const throat = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.03, 10), brass);
+    throat.position.y = 0.01;
+    saya.add(throat);
+    this.bx(0.07, 0.03, 0.05, cordMat, 0.03, 0.07, 0, saya); // sageo cord knot
+    this.bx(0.03, 0.1, 0.03, cordMat, 0.055, 0.01, 0, saya);
+
     return g;
   }
 
@@ -474,6 +629,10 @@ export class WeaponSystem {
     if (this.reloading > 0) return;
     this.drawing = false;
     this.drawCharge = 0;
+    this.katanaPhase = 'idle';
+    this.katanaChargeAmt = 0;
+    this.pendingSwingHit = null;
+    this.trailPts = [];
     this.showOnly(id);
     this.cooldown = Math.max(this.cooldown, 0.25);
   }
@@ -484,6 +643,11 @@ export class WeaponSystem {
     this.reloading = 0;
     this.recoil = 0;
     this.swingT = 0;
+    this.katanaPhase = 'idle';
+    this.katanaChargeAmt = 0;
+    this.comboIndex = 0;
+    this.pendingSwingHit = null;
+    this.trailPts = [];
     this.showOnly('bow');
   }
 
@@ -525,15 +689,12 @@ export class WeaponSystem {
     const def = WEAPONS[this.current];
 
     if (this.current === 'katana') {
-      this.cooldown = def.cooldown;
-      this.swingT = 0.0001; // start swing animation
-      ctx.onShootSound('katana');
-      const hits = katanaTargets(ctx.eye, ctx.dir, ctx.targets);
-      const knock = new THREE.Vector3(ctx.dir.x, 0, ctx.dir.z).normalize();
-      for (const h of hits) {
-        ctx.onBotHit(h.id, false, h.body.clone(), knock.clone().multiplyScalar(5), 1);
-      }
-      return true; // attack swung
+      // tap path: start the next light combo swing. The hit lands later,
+      // at blade-pass (pendingSwingHit) — Game applies it with fresh targets.
+      if (this.katanaPhase !== 'idle') return false;
+      const kind: KatanaSwingKind = this.comboIndex === 0 ? 'light1' : this.comboIndex === 1 ? 'light2' : 'finisher';
+      this.startSwing(kind, ctx);
+      return true;
     }
 
     // ranged
@@ -629,7 +790,6 @@ export class WeaponSystem {
     // per-weapon animation
     const rifle = this.models.rifle;
     const bow = this.models.bow;
-    const kat = this.models.katana;
     this.rig.rotation.set(0, 0, 0);
     if (this.current === 'rifle') {
       rifle.rotation.x = this.recoil * 0.14 + (this.reloading > 0 ? 0.55 : 0);
@@ -637,18 +797,44 @@ export class WeaponSystem {
     } else if (this.current === 'bow') {
       bow.rotation.x = this.recoil * 0.06;
       this.updateBowPose();
-    } else if (this.current === 'katana') {
-      if (this.swingT > 0) {
+    } else if (this.current === 'katana' && this.katanaHolder) {
+      const h = this.katanaHolder;
+      this.timeAcc += dt;
+      if (this.comboT > 0) {
+        this.comboT -= dt;
+        if (this.comboT <= 0) this.comboIndex = 0;
+      }
+      if (this.katanaPhase === 'hold') {
+        this.katanaHoldT += dt;
+        const c = THREE.MathUtils.clamp((this.katanaHoldT - 0.20) / 0.45, 0, 1);
+        this.katanaChargeAmt = c;
+        const shake = c >= 1 ? Math.sin(this.timeAcc * 55) * 0.01 : 0;
+        // windup pose: blade draws back and up as charge builds
+        h.rotation.set(-0.30 - c * 0.55 + shake, 0.20 - c * 0.35, -0.60 - c * 0.45);
+        h.position.set(0.30, -0.30 + c * 0.05, -0.55 + c * 0.07);
+      } else if (this.katanaPhase === 'swing') {
         this.swingT += dt;
-        const t = this.swingT / 0.32; // full swing arc
-        if (t >= 1) this.swingT = 0;
-        else {
-          const a = Math.sin(t * Math.PI); // 0->1->0
-          kat.rotation.set(0.25 - a * 1.5, 0.15 + a * 0.7, 0.35 + a * 1.1);
+        const def = KATANA_SWINGS[this.swingKind];
+        const t = this.swingT / def.duration;
+        if (!this.swingHitDone && t >= def.hitT) {
+          this.swingHitDone = true;
+          this.pendingSwingHit = this.swingKind; // blade-pass: Game applies the hit
+        }
+        if (t >= 1) {
+          this.katanaPhase = 'idle';
+          this.comboT = 1.0; // window to continue the light-combo chain
+          this.cooldown = Math.max(this.cooldown, 0.05);
+          h.rotation.set(-0.30, 0.20, -0.60);
+          h.position.set(0.30, -0.30, -0.55);
+        } else {
+          this.poseSwing(h, this.swingKind, t);
         }
       } else {
-        kat.rotation.set(0.25, 0.15, 0.35);
+        h.rotation.set(-0.30, 0.20, -0.60);
+        h.position.set(0.30, -0.30, -0.55);
       }
+      this.updateKatanaTrail(dt);
+      this.updateChargeGlow();
     }
 
     // muzzle flash
@@ -656,6 +842,153 @@ export class WeaponSystem {
     (this.flash.material as THREE.MeshBasicMaterial).opacity = f * 0.9;
     this.flash.scale.setScalar(0.8 + Math.random() * 0.6);
     this.flashLight.intensity = this.flashT > 0 ? 26 : 0;
+  }
+
+  /* ---------------- katana: GoT-style hold / combo / charge ---------------- */
+
+  get katanaCharged() {
+    return this.current === 'katana' && this.katanaPhase === 'hold' && this.katanaChargeAmt >= 1;
+  }
+
+  /** LMB pressed with katana out: begin deciding tap-vs-hold. */
+  katanaPress() {
+    if (this.current !== 'katana' || this.katanaPhase !== 'idle' || this.cooldown > 0) return;
+    this.katanaPhase = 'hold';
+    this.katanaHoldT = 0;
+    this.katanaChargeAmt = 0;
+  }
+
+  /** LMB released: tap = next light combo, hold = heavy, full charge = spin. */
+  katanaRelease(ctx: FireContext): boolean {
+    if (this.current !== 'katana' || this.katanaPhase !== 'hold') return false;
+    const hold = this.katanaHoldT;
+    let kind: KatanaSwingKind;
+    if (hold >= 0.65) kind = 'spin';
+    else if (hold >= 0.20) kind = 'heavy';
+    else kind = this.comboIndex === 0 ? 'light1' : this.comboIndex === 1 ? 'light2' : 'finisher';
+    this.startSwing(kind, ctx);
+    return true;
+  }
+
+  private startSwing(kind: KatanaSwingKind, ctx: FireContext) {
+    this.swingKind = kind;
+    this.katanaPhase = 'swing';
+    this.swingT = 0.0001;
+    this.swingHitDone = false;
+    this.katanaChargeAmt = 0;
+    this.trailPts = [];
+    if (ctx.onKatanaSwing) ctx.onKatanaSwing(kind);
+    else ctx.onShootSound('katana');
+    if (kind === 'light1' || kind === 'light2') this.comboIndex++;
+    else this.comboIndex = 0; // finisher / heavy / spin break the chain
+  }
+
+  /** Game polls this each frame: the blade just passed (apply the hit now). */
+  consumeSwingHit(): KatanaSwingKind | null {
+    const k = this.pendingSwingHit;
+    this.pendingSwingHit = null;
+    return k;
+  }
+
+  private poseSwing(h: THREE.Group, kind: KatanaSwingKind, t: number) {
+    const IDLE = { x: -0.30, y: 0.20, z: -0.60 };
+    if (kind === 'spin') {
+      const u = 1 - Math.pow(1 - t, 3); // ease-out full turn
+      const arc = Math.sin(t * Math.PI);
+      h.rotation.set(IDLE.x - 0.18 * arc, IDLE.y + u * Math.PI * 2, IDLE.z + 0.3 * arc);
+      h.position.set(0.30, -0.30 - 0.04 * arc, -0.55 - 0.05 * arc);
+      return;
+    }
+    const knots: Record<'light1' | 'light2' | 'finisher' | 'heavy', [number, number, number, number, number, number][]> = {
+      light1: [[0, 0, 0, 0, 0, 0], [0.22, -0.12, 0.55, 0.28, 0, 0.01], [0.5, 0.12, -0.9, -0.38, 0.08, 0], [1, 0, 0, 0, 0, 0]],
+      light2: [[0, 0, 0, 0, 0, 0], [0.22, -0.12, -0.55, -0.28, 0, 0.01], [0.5, 0.12, 0.9, 0.38, 0.08, 0], [1, 0, 0, 0, 0, 0]],
+      finisher: [[0, 0, 0, 0, 0, 0], [0.35, -1.2, 0.18, 0.12, -0.03, 0.05], [0.55, 0.55, -0.12, -0.18, 0.11, -0.02], [1, 0, 0, 0, 0, 0]],
+      heavy: [[0, 0, 0, 0, 0, 0], [0.45, -1.5, 0.25, 0.15, -0.04, 0.06], [0.68, 0.75, -0.15, -0.22, 0.15, -0.03], [1, 0, 0, 0, 0, 0]],
+    };
+    const ks = knots[kind];
+    let a = ks[0], b = ks[ks.length - 1];
+    for (let i = 0; i < ks.length - 1; i++) {
+      if (t >= ks[i][0] && t <= ks[i + 1][0]) { a = ks[i]; b = ks[i + 1]; break; }
+    }
+    const span = Math.max(b[0] - a[0], 1e-5);
+    let u = THREE.MathUtils.clamp((t - a[0]) / span, 0, 1);
+    u = u * u * (3 - 2 * u); // smoothstep
+    const L = (i: number) => a[i] + (b[i] - a[i]) * u;
+    h.rotation.set(IDLE.x + L(1), IDLE.y + L(2), IDLE.z + L(3));
+    h.position.set(0.30, -0.30 + L(5), -0.55 - L(4));
+  }
+
+  private buildTrail() {
+    const N = 14;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 2 * 3), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(N * 2 * 3), 3));
+    const idx: number[] = [];
+    for (let i = 0; i < N - 1; i++) {
+      const a = i * 2;
+      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+    geo.setIndex(idx);
+    const mat = new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, opacity: 0.9,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 6;
+    mesh.visible = false;
+    this.camera.add(mesh);
+    this.trailMesh = mesh;
+  }
+
+  private updateKatanaTrail(dt: number) {
+    const mesh = this.trailMesh;
+    if (!mesh || !this.katanaTip || !this.katanaBase) return;
+    for (const p of this.trailPts) p.age += dt;
+    this.trailPts = this.trailPts.filter((p) => p.age < 0.16);
+    if (this.katanaPhase === 'swing') {
+      const def = KATANA_SWINGS[this.swingKind];
+      const t = this.swingT / def.duration;
+      if (t > 0.06 && t < 0.88) {
+        const tip = new THREE.Vector3();
+        const base = new THREE.Vector3();
+        this.katanaTip.getWorldPosition(tip);
+        this.katanaBase.getWorldPosition(base);
+        this.camera.worldToLocal(tip);
+        this.camera.worldToLocal(base);
+        this.trailPts.unshift({ tip, base, age: 0 });
+        if (this.trailPts.length > 14) this.trailPts.pop();
+      }
+    }
+    const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const col = mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const N = 14;
+    const n = this.trailPts.length;
+    for (let i = 0; i < N; i++) {
+      const p = this.trailPts[Math.min(i, Math.max(0, n - 1))];
+      let c = 0;
+      if (p && n > 1) {
+        const fadeSeg = 1 - i / N;
+        const fadeAge = Math.max(0, 1 - p.age / 0.16);
+        c = fadeSeg * fadeAge * 0.85;
+        pos.setXYZ(i * 2, p.tip.x, p.tip.y, p.tip.z);
+        pos.setXYZ(i * 2 + 1, p.base.x, p.base.y, p.base.z);
+      }
+      col.setXYZ(i * 2, c, c * 0.96, c * 0.9);
+      col.setXYZ(i * 2 + 1, c * 0.65, c * 0.62, c * 0.55);
+    }
+    pos.needsUpdate = true;
+    col.needsUpdate = true;
+    mesh.visible = n > 1;
+  }
+
+  private updateChargeGlow() {
+    let target = 0;
+    if (this.katanaPhase === 'hold') target = this.katanaChargeAmt;
+    else if (this.katanaPhase === 'swing' && this.swingKind === 'spin') target = 0.55;
+    this.katanaGlow += (target - this.katanaGlow) * 0.35;
+    const g = this.katanaGlow;
+    for (const m of this.katanaBladeMats) m.emissive.setRGB(g * 0.5, g * 0.14, g * 0.02);
   }
 
   muzzleWorld(out: THREE.Vector3): THREE.Vector3 {

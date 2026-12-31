@@ -40,7 +40,12 @@ Touch: left thumbstick to move, drag right side to look, FIRE/JUMP buttons.
 
 - **Yumi bow** — starter, infinite arrows, slow, heavy damage.
 - **Tanegashima rifle** — 500 pts, 8-round mag, fast reload from reserve.
-- **Katana** — 750 pts, melee arc, big knockback.
+- **Katana** — 750 pts, two-handed Ghost-of-Tsushima style: tap LMB for a
+  3-hit combo (forehand → backhand → overhead finisher), hold LMB for a
+  heavy overhead chop, full-charge release spins a 360° slash. Hits land
+  as the blade passes (no touch-kills; ashigaru take 2 light hits),
+  with a glowing blade trail, hitstop freeze on connect and slow-mo
+  on kill.
 
 Kills pay 100 pts, headshot kills 150, wave clear bonus 100 + 50×wave.
 Buy pad is the glowing ring at the shrine steps. Health regenerates after
@@ -67,4 +72,4 @@ bow visibly bends with your grip + draw hands on it.
 - `src/game/economy.ts` — points wallet + shop
 - `src/game/hud.ts`, `audio.ts`, `particles.ts`, `textures.ts`, `config.ts`
 - `src/game/arrows.ts` — physical arrows (gravity, wall/bot/player hits)
-- `test/` — headless logic suites (128 checks)
+- `test/` — headless logic suites (147 checks)

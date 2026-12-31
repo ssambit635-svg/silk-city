@@ -121,6 +121,33 @@ playtests one build.
   arrow arc/drop at range, duelist lunge readability, archer arrows
   fairness (speed 27 m/s, ~12 dmg), echo/reverb loudness.
 
+### Phase 4 — katana rebuild (owner feedback: broken-looking blade, touch = kill)
+
+- **Viewmodel rebuilt to the owner's pixel-art reference**: dark tsuka
+  with criss-cross red wrap knots, gold pommel/collar/tsuba, curved
+  segmented blade with bright edge strip, saya scabbard with gold
+  throat + sageo cord on the hip. **Two-handed grip** (left hand under
+  right on the handle, both sleeves to camera) per the Dark Samurai
+  reference video.
+- **Ghost-of-Tsushima controls** (owner-selected, all three styles):
+  tap LMB = 3-hit combo (light1 forehand → light2 backhand → overhead
+  finisher, 1 s chain window); hold 0.2–0.65 s = heavy overhead chop;
+  hold past 0.65 s (full charge: windup pose, blade glow, shake, ping)
+  = 360° spin slash. Hits register at blade-pass (`hitT` per swing),
+  applied by Game with fresh targets + wall-block check — the old
+  instant 2.5 m cone-kill is gone.
+- **Damage model "minimum two hits"**: light 55 (ashigaru wave 1 = 2
+  hits), finisher 95, heavy 115, spin 140.
+- **Juice mix**: additive blade trail ribbon (tip/base anchors,
+  camera-space), hitstop 45–50 ms on connect, 0.35 s slow-mo
+  (timescale 0.35) on katana kills, per-kind whoosh SFX.
+- Tests: +19 checks (swing table/damage ladder, combo chain + timeout,
+  blade-pass timing, heavy/spin thresholds, spin 360 arc, trail smoke).
+  147/147 pass, build clean.
+
+- Phase 4 playtest: combo feel + trail look, charge timing, spin
+  fairness, hitstop/slow-mo strength, two-hand grip readability.
+
 ## Scope guardrails
 
 - No open world, no streaming, no external models/textures/audio files

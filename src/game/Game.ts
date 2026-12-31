@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { BOMB, CORE, KINDS, PLAYER, PRICES, WAVE, blastDamage, rollDrop, waveConfig } from './config';
 import { buildArena, groundHeight, PLAYER_SPAWN, BUY_POINT, type ArenaData } from './map';
 import { Player, type InputState } from './player';
-import { WeaponSystem, WEAPONS, type WeaponId, type ShotTarget, type FireContext } from './weapons';
+import { WeaponSystem, WEAPONS, KATANA_SWINGS, katanaTargets, rayBox, type WeaponId, type ShotTarget, type FireContext, type KatanaSwingKind } from './weapons';
 import { BotManager, type PlayerLike } from './enemies';
 import { Economy } from './economy';
 import { Particles, Tracers, Motes } from './particles';
@@ -49,6 +49,10 @@ export class Game {
   private pickups: Pickups;
   private arrows: ArrowManager;
   private creakT = 0; // bow-draw creak timer
+  private timeScale = 1; // katana hitstop / kill slow-mo
+  private hitstopT = 0;
+  private slowmoT = 0;
+  private katanaChargeWas = false;
   private audio = new AudioSys();
   private hud = new Hud();
 
@@ -241,6 +245,7 @@ export class Game {
       if (e.button === 0) {
         // left-click while drawing releases the arrow instead of quick-shot
         if (this.weapons.isDrawing) this.weapons.releaseDraw(this.buildFireCtx());
+        else if (this.weapons.current === 'katana') this.weapons.katanaPress();
         else this.triggerHeld = true;
       }
       if (e.button === 2) {
@@ -252,7 +257,10 @@ export class Game {
       }
     });
     document.addEventListener('mouseup', (e) => {
-      if (e.button === 0) this.triggerHeld = false;
+      if (e.button === 0) {
+        this.triggerHeld = false;
+        if (this.weapons.current === 'katana') this.weapons.katanaRelease(this.buildFireCtx());
+      }
       if (e.button === 2) {
         this.adsHeld = false;
         if (this.weapons.isDrawing) this.weapons.releaseDraw(this.buildFireCtx());
@@ -315,7 +323,13 @@ export class Game {
       b.addEventListener('touchstart', (e) => { e.preventDefault(); set(true); }, { passive: false });
       b.addEventListener('touchend', (e) => { e.preventDefault(); set(false); }, { passive: false });
     };
-    hold('btn-fire', (v) => { this.touchFire = v; });
+    hold('btn-fire', (v) => {
+      this.touchFire = v;
+      if (this.weapons.current === 'katana') {
+        if (v) this.weapons.katanaPress();
+        else this.weapons.katanaRelease(this.buildFireCtx());
+      }
+    });
     hold('btn-jump', (v) => { this.touchJump = v; });
     document.getElementById('btn-buy')?.addEventListener('touchstart', (e) => {
       e.preventDefault();
@@ -577,9 +591,36 @@ export class Game {
         this.arrows.firePlayer(from, dir, speed, mul);
         this.audio.arrowLoose(0.8);
       },
+      onKatanaSwing: (kind) => {
+        if (kind === 'spin') this.audio.swingSpin();
+        else if (kind === 'heavy' || kind === 'finisher') this.audio.swingHeavy();
+        else this.audio.swingLight();
+      },
       onDryFire: () => this.audio.dryClick(),
       tracer: (from, to, color) => this.tracers.fire(from, to, color),
     };
+  }
+
+  /** Katana blade-pass moment: apply the swing's arc/wall-blocked hits. */
+  private applyKatanaHit(kind: KatanaSwingKind) {
+    const def = KATANA_SWINGS[kind];
+    const eye = this.player.eyePos();
+    const dir = this.player.camDir();
+    const hits = katanaTargets(eye, dir, this.buildTargets(), def.range, def.minDot);
+    for (const h of hits) {
+      // the blade cannot cut through walls: eye->body segment must be clear
+      const toT = h.body.clone().sub(eye);
+      const dist = toT.length() || 0.001;
+      const d = toT.multiplyScalar(1 / dist);
+      let blocked = false;
+      for (const w of this.arena.testWalls) {
+        const t = rayBox(eye, d, w);
+        if (t >= 0 && t < dist - 0.35) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      const knock = new THREE.Vector3(d.x, 0, d.z).normalize().multiplyScalar(def.knock);
+      this.onBotHit(h.id, false, h.body.clone(), knock, def.damage / WEAPONS.katana.damage, 'katana');
+    }
   }
 
   private onBotHit(id: number, headshot: boolean, point: THREE.Vector3, knock: THREE.Vector3, damageMul = 1, weaponId: WeaponId = this.weapons.current) {
@@ -592,6 +633,15 @@ export class Game {
     this.hud.hitmarkerShow(headshot);
     if (headshot) this.audio.headshot();
     else this.audio.hitFlesh();
+    if (weaponId === 'katana') {
+      // connect: freeze-frame; kill: brief slow-mo (mix per owner request)
+      if (died) {
+        this.slowmoT = Math.max(this.slowmoT, 0.35);
+        this.hitstopT = Math.max(this.hitstopT, 0.05);
+      } else {
+        this.hitstopT = Math.max(this.hitstopT, 0.045);
+      }
+    }
     if (died) this.onBotKilled(bot, headshot);
   }
 
@@ -651,9 +701,15 @@ export class Game {
   }
 
   private tick() {
-    const dt = Math.min(this.clock.getDelta(), 0.05);
-    if (dt > 0) this.fpsEma += (1 / dt - this.fpsEma) * 0.06;
-    this.elapsed += dt;
+    const rawDt = Math.min(this.clock.getDelta(), 0.05);
+    // katana juice: hitstop freeze + kill slow-mo (timers on real time)
+    this.hitstopT = Math.max(0, this.hitstopT - rawDt);
+    this.slowmoT = Math.max(0, this.slowmoT - rawDt);
+    const targetTs = this.slowmoT > 0 ? 0.35 : this.hitstopT > 0 ? 0.06 : 1;
+    this.timeScale += (targetTs - this.timeScale) * Math.min(1, rawDt * 28);
+    const dt = rawDt * this.timeScale;
+    if (rawDt > 0) this.fpsEma += (1 / rawDt - this.fpsEma) * 0.06;
+    this.elapsed += rawDt;
     this.hud.update(dt);
     this.particles.update(dt);
     this.tracers.update(dt);
@@ -745,8 +801,15 @@ export class Game {
     this.lookDX = 0;
     this.lookDY = 0;
 
+    // katana: blade-pass hit lands now (GoT timing) + full-charge ping
+    const swingHit = this.weapons.consumeSwingHit();
+    if (swingHit && !this.player.dead) this.applyKatanaHit(swingHit);
+    const chargedNow = this.weapons.katanaCharged;
+    if (chargedNow && !this.katanaChargeWas) this.audio.chargeFull();
+    this.katanaChargeWas = chargedNow;
+
     const firing = (this.triggerHeld && this.locked) || this.touchFire;
-    if (firing && !this.player.dead && !this.weapons.isDrawing) {
+    if (firing && !this.player.dead && !this.weapons.isDrawing && this.weapons.current !== 'katana') {
       this.weapons.tryFire(this.buildFireCtx());
     }
     const ammoKey = `${this.weapons.current}|${this.weapons.ammoText}`;

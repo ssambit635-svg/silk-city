@@ -113,6 +113,21 @@ export class AudioSys {
   swing() {
     this.noise(0.16, 'bandpass', 500, 1600, 0.22);
   }
+  swingLight() {
+    this.noise(0.11, 'bandpass', 600, 2100, 0.2);
+  }
+  swingHeavy() {
+    this.noise(0.2, 'bandpass', 350, 1500, 0.32);
+    this.tone('triangle', 180, 70, 0.16, 0.16);
+  }
+  swingSpin() {
+    this.noise(0.3, 'bandpass', 500, 2400, 0.28);
+    this.noise(0.22, 'bandpass', 1400, 3000, 0.13, 0.08);
+  }
+  chargeFull() {
+    this.tone('sine', 1560, 1560, 0.12, 0.11);
+    this.noise(0.06, 'highpass', 3200, 4200, 0.07);
+  }
   reload() {
     this.tone('square', 700, 500, 0.05, 0.12);
     this.tone('square', 900, 600, 0.05, 0.14, 0.35);
