@@ -128,6 +128,57 @@ export class AudioSys {
     this.noise(0.08, 'bandpass', 600, 900, 0.08);
   }
 
+  explosion() {
+    this.noise(0.5, 'lowpass', 900, 60, 0.9);
+    this.tone('sine', 120, 30, 0.5, 0.9);
+    this.noise(0.15, 'highpass', 2000, 800, 0.4);
+  }
+  bellHit() {
+    this.tone('square', 1180, 1140, 0.4, 0.18);
+    this.tone('square', 1760, 1700, 0.3, 0.1, 0.01);
+    this.tone('sine', 590, 570, 0.5, 0.2);
+  }
+  drawStart() {
+    this.noise(0.25, 'bandpass', 400, 700, 0.08);
+  }
+  pickup() {
+    this.tone('sine', 660, 990, 0.1, 0.2);
+  }
+
+  private musicTimer: number | null = null;
+  private musicStep = 0;
+  private intensity = 0; // 0 calm .. 2 battle
+
+  setIntensity(v: number) { this.intensity = v; }
+
+  startMusic() {
+    if (!this.ctx || !this.master || this.musicTimer !== null) return;
+    const scale = [0, 3, 5, 7, 10, 12, 15]; // miyako-bushi-ish pentatonic offsets
+    let deg = 2;
+    const step = () => {
+      if (!this.ctx || !this.master) return;
+      const s = this.musicStep++ % 16;
+      const battle = this.intensity >= 1;
+      // taiko drum: beats 0 and 8 (battle: +4, +12 rolls)
+      if (s === 0 || s === 8 || (battle && (s === 4 || s === 12))) {
+        this.tone('sine', 95, 42, 0.35, battle ? 0.4 : 0.22);
+        this.noise(0.08, 'lowpass', 500, 200, 0.12);
+      }
+      if (battle && s === 14) this.tone('sine', 80, 40, 0.2, 0.3);
+      // koto pluck: random walk on the scale, ~45% of steps (busier in battle)
+      if (Math.random() < (battle ? 0.65 : 0.4)) {
+        deg += (Math.random() * 3 - 1) | 0;
+        deg = Math.max(0, Math.min(scale.length - 1, deg));
+        const f = 196 * Math.pow(2, scale[deg] / 12);
+        this.tone('triangle', f, f * 0.99, 0.32, battle ? 0.13 : 0.09);
+        this.tone('sine', f * 2, f * 2, 0.12, 0.04);
+      }
+    };
+    try {
+      this.musicTimer = window.setInterval(step, 340) as unknown as number;
+    } catch { /* ignore */ }
+  }
+
   startAmbient() {
     if (!this.ctx || !this.master || !this.noiseBuf || this.ambientOn) return;
     this.ambientOn = true;
@@ -151,4 +202,5 @@ export class AudioSys {
       lfo.start();
     } catch { /* ignore */ }
   }
+
 }

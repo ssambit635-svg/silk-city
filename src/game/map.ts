@@ -84,6 +84,8 @@ export interface ArenaData {
   circles: Circle[];
   gates: Gate[];
   testWalls: Box[]; // for shot raycasts (walls/pillars as boxes incl. height)
+  bell: THREE.Mesh; // shrine bell (shake feedback when struck)
+  lanternLights: THREE.PointLight[];
 }
 
 function std(color: string, opts: THREE.MeshStandardMaterialParameters = {}) {
@@ -227,7 +229,7 @@ export function buildArena(scene: THREE.Scene): ArenaData {
   roof.scale.set(1.25, 1, 1.05);
   box(7.6, 0.3, 0.5, darkWoodMat, 0, 3.45, 3.2, hall); // porch lintel beam
   // bell (bronze) + rope under porch centre
-  cyl(0.34, 0.42, 0.7, 12, goldMat, 0, 2.6, 2.6, hall);
+  const bell = cyl(0.34, 0.42, 0.7, 12, goldMat, 0, 2.6, 2.6, hall);
   const rope = cyl(0.035, 0.035, 1.5, 6, std('#8a6a48'), 0, 1.55, 2.6, hall);
   rope.rotation.x = 0.12;
   // hall collider (on platform)
@@ -257,10 +259,12 @@ export function buildArena(scene: THREE.Scene): ArenaData {
   lantern(2.4, -6, false);
   lantern(-3.4, -12.2, true);
   lantern(3.4, -12.2, true);
+  const lanternLights: THREE.PointLight[] = [];
   for (const sx of [-3.4, 3.4]) {
     const pl = new THREE.PointLight(0xffb85e, 14, 16, 1.8);
     pl.position.set(sx, 1.8, -12.2);
     scene.add(pl);
+    lanternLights.push(pl);
   }
   circles.push({ x: -2.4, z: 6, r: 0.4 }, { x: 2.4, z: 6, r: 0.4 }, { x: -2.4, z: -6, r: 0.4 }, { x: 2.4, z: -6, r: 0.4 });
   circles.push({ x: -3.4, z: -12.2, r: 0.4 }, { x: 3.4, z: -12.2, r: 0.4 });
@@ -347,5 +351,5 @@ export function buildArena(scene: THREE.Scene): ArenaData {
   rock(15, -20, 0.9);
   rock(-15, 19, 1.0);
 
-  return { boxes, circles, gates: GATES, testWalls: walls };
+  return { boxes, circles, gates: GATES, testWalls: walls, bell, lanternLights };
 }

@@ -1,19 +1,19 @@
 import * as THREE from 'three';
-import { BOT, WAVE, waveConfig } from './config';
+import { BOT, CORE, KINDS, WAVE, waveConfig, type BotKind } from './config';
 import { collideCircle, groundHeight, type Box, type Circle, type Gate } from './map';
 import type { ShotTarget } from './weapons';
 
 /*
- * Ashigaru bots: primitive-built humanoids (indigo torso, spear, straw hat).
- * AI: enter through a gate waypoint, then hunt the player; separation
- * steering; spear wind-up/strike. Wave queue managed by BotManager.
- * All logic runs headless (no DOM) so tests drive it with dt steps.
+ * Ashigaru bots (Phase 2: three kinds, two objectives).
+ * - kinds: ashigaru (balanced), runner (fast/fragile), brute (slow tank)
+ * - modes: 'player' hunts the player; 'core' marches to the shrine bell
+ *   and strikes it. Bots enter via a gate waypoint first, then hunt.
+ * All logic runs headless so tests drive it with dt steps.
  */
 
 let nextBotId = 1;
 
 const SKIN = ['#d9a066', '#c98d54', '#e2b07c'];
-const TORSO = ['#33415e', '#3d4a63', '#2e3d55', '#44506b'];
 
 function mulberry(seed: number) {
   let a = seed >>> 0;
@@ -26,6 +26,7 @@ function mulberry(seed: number) {
 }
 
 type BotState = 'enter' | 'hunt' | 'windup' | 'dying' | 'gone';
+export type BotMode = 'player' | 'core';
 
 export interface PlayerLike {
   pos: THREE.Vector3;
@@ -34,6 +35,10 @@ export interface PlayerLike {
 
 export class Bot {
   readonly id = nextBotId++;
+  readonly kind: BotKind;
+  readonly mode: BotMode;
+  readonly scale: number;
+  readonly knockResist: number;
   group = new THREE.Group();
   pos = new THREE.Vector3(); // feet
   hp: number;
@@ -58,24 +63,32 @@ export class Bot {
   private armL!: THREE.Group;
   private bodyParts: THREE.MeshStandardMaterial[] = [];
 
-  constructor(gate: Gate, hp: number, speed: number, damageAmt: number, seed: number) {
+  constructor(gate: Gate, kind: BotKind, hp: number, speed: number, damageAmt: number, mode: BotMode, seed: number) {
     this.gate = gate;
+    this.kind = kind;
+    this.mode = mode;
+    const def = KINDS[kind];
+    this.scale = def.scale;
+    this.knockResist = Math.max(0, def.knockResist);
     this.hp = this.maxHp = hp;
     this.speed = speed;
     this.damageAmt = damageAmt;
     this.pos.set(gate.x + (Math.random() - 0.5) * 2, 0, gate.z + (Math.random() - 0.5) * 3);
     this.group.position.copy(this.pos);
-    this.build(seed);
+    this.group.scale.setScalar(def.scale);
+    this.build(seed, kind);
   }
 
-  private build(seed: number) {
+  private build(seed: number, kind: BotKind) {
     const rnd = mulberry(seed * 7919 + 13);
+    const def = KINDS[kind];
     const skin = new THREE.MeshStandardMaterial({ color: SKIN[(rnd() * SKIN.length) | 0], roughness: 0.8 });
-    const torsoMat = new THREE.MeshStandardMaterial({ color: TORSO[(rnd() * TORSO.length) | 0], roughness: 0.9 });
+    const torsoMat = new THREE.MeshStandardMaterial({ color: def.torso, roughness: 0.9 });
     const legMat = new THREE.MeshStandardMaterial({ color: '#4a3b2c', roughness: 0.95 });
     const strawMat = new THREE.MeshStandardMaterial({ color: '#8a7a52', roughness: 1 });
     const woodMat = new THREE.MeshStandardMaterial({ color: '#5a4130', roughness: 0.9 });
     const steelMat = new THREE.MeshStandardMaterial({ color: '#aab3bb', roughness: 0.35, metalness: 0.7 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#4a4d55', roughness: 0.5, metalness: 0.6 });
     this.bodyParts = [skin, torsoMat];
 
     const bx = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D) => {
@@ -98,18 +111,33 @@ export class Bot {
     this.legL = mkLeg(-0.13);
     this.legR = mkLeg(0.13);
 
-    // torso + belt + collar
+    // torso + belt (+ brute shoulder plates)
     bx(0.52, 0.62, 0.3, torsoMat, 0, 1.19, 0, this.group);
     bx(0.54, 0.1, 0.32, woodMat, 0, 0.92, 0, this.group);
-    bx(0.3, 0.12, 0.32, skin, 0, 1.48, 0, this.group); // neck/shoulders hint
+    bx(0.3, 0.12, 0.32, skin, 0, 1.48, 0, this.group);
+    if (kind === 'brute') {
+      bx(0.34, 0.14, 0.4, ironMat, -0.38, 1.46, 0, this.group);
+      bx(0.34, 0.14, 0.4, ironMat, 0.38, 1.46, 0, this.group);
+      bx(0.56, 0.3, 0.34, ironMat, 0, 1.05, 0, this.group); // breastplate
+    }
+    if (kind === 'runner') {
+      bx(0.3, 0.1, 0.3, new THREE.MeshStandardMaterial({ color: '#8a2f22', roughness: 0.9 }), 0, 1.86, 0, this.group); // hachimaki band
+    }
 
-    // head + jingasa hat
+    // head + jingasa hat (brute wears an iron cap instead)
     bx(0.29, 0.32, 0.29, skin, 0, 1.68, 0, this.group);
-    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.2, 12), strawMat);
-    hat.position.set(0, 1.9, 0);
-    hat.castShadow = true;
-    this.group.add(hat);
-    bx(0.3, 0.09, 0.3, strawMat, 0, 1.82, 0, this.group); // hat brim band
+    if (kind === 'brute') {
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.22, 10), ironMat);
+      cap.position.set(0, 1.9, 0);
+      cap.castShadow = true;
+      this.group.add(cap);
+    } else {
+      const hat = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.2, 12), strawMat);
+      hat.position.set(0, 1.9, 0);
+      hat.castShadow = true;
+      this.group.add(hat);
+      bx(0.3, 0.09, 0.3, strawMat, 0, 1.82, 0, this.group);
+    }
 
     // arms (pivot at shoulder y=1.42)
     const mkArm = (sx: number) => {
@@ -138,22 +166,29 @@ export class Bot {
   }
 
   get alive() { return this.state !== 'dying' && this.state !== 'gone'; }
+  get windupTime() { return KINDS[this.kind].windup; }
 
   shotTarget(): ShotTarget {
     return {
       id: this.id,
-      head: new THREE.Vector3(this.pos.x, this.pos.y + 1.66, this.pos.z),
-      body: new THREE.Vector3(this.pos.x, this.pos.y + 1.05, this.pos.z),
+      head: new THREE.Vector3(this.pos.x, this.pos.y + 1.66 * this.scale, this.pos.z),
+      body: new THREE.Vector3(this.pos.x, this.pos.y + 1.05 * this.scale, this.pos.z),
+      headR: 0.27 * this.scale,
+      bodyR: 0.46 * this.scale,
       alive: this.alive,
     };
   }
 
-  /** Returns true if this hit killed the bot. */
+  /** Returns true if this hit killed the bot. Knockback scaled by kind resist. */
   damage(amount: number, knockDir?: THREE.Vector3): boolean {
     if (!this.alive) return false;
     this.hp -= amount;
     this.flashT = 0.14;
-    if (knockDir) this.knock.add(knockDir);
+    if (knockDir) {
+      const k = 1 - this.knockResist;
+      this.knock.x += knockDir.x * k;
+      this.knock.z += knockDir.z * k;
+    }
     if (this.hp <= 0) {
       this.state = 'dying';
       this.deathT = 0;
@@ -168,7 +203,8 @@ export class Bot {
     others: Bot[],
     boxes: Box[],
     circles: Circle[],
-    onPlayerHit: (dmg: number) => void,
+    onPlayerHit: (dmg: number, fromPos: THREE.Vector3) => void,
+    onCoreHit: (dmg: number) => void,
   ) {
     // dying animation: tip over, then sink away
     if (this.state === 'dying') {
@@ -186,13 +222,21 @@ export class Bot {
     }
     if (this.state === 'gone') return;
 
-    const px = player.pos.x, pz = player.pos.z;
-    let tx = px, tz = pz;
+    const def = KINDS[this.kind];
+    // --- pick target point by state/mode ---
+    let tx: number, tz: number;
+    let targetIsPlayer = true;
     if (this.state === 'enter') {
       tx = this.gate.insideX; tz = this.gate.insideZ;
       const dx = tx - this.pos.x, dz = tz - this.pos.z;
       if (dx * dx + dz * dz < 1.4 * 1.4) this.state = 'hunt';
+    } else if (this.mode === 'core') {
+      tx = CORE.targetX; tz = CORE.targetZ;
+      targetIsPlayer = false;
+    } else {
+      tx = player.pos.x; tz = player.pos.z;
     }
+    const targetAlive = targetIsPlayer ? player.alive : true;
 
     const dx = tx - this.pos.x, dz = tz - this.pos.z;
     const distToTarget = Math.hypot(dx, dz) || 0.001;
@@ -212,23 +256,32 @@ export class Bot {
       }
     }
 
-    // attack state machine (hunt only)
-    const distToPlayer = Math.hypot(px - this.pos.x, pz - this.pos.z);
+    // attack state machine against current objective
     this.cooldown = Math.max(0, this.cooldown - dt);
-    if (this.state === 'hunt' && player.alive && distToPlayer < BOT.attackRange && this.cooldown <= 0) {
+    if (this.state === 'hunt' && targetAlive && distToTarget < def.attackRange && this.cooldown <= 0) {
+      // for core mode require arrival at the bell point, not just proximity
       this.state = 'windup';
       this.attackT = 0;
       this.struck = false;
     }
     if (this.state === 'windup') {
       this.attackT += dt;
-      // stop dead while winding up
       vx *= 0.15; vz *= 0.15;
-      if (this.attackT >= BOT.windup && !this.struck) {
+      if (this.attackT >= def.windup && !this.struck) {
         this.struck = true;
-        if (player.alive && distToPlayer < BOT.strikeRange) onPlayerHit(this.damageAmt);
+        // recompute live distance to objective at strike moment
+        const ox = targetIsPlayer ? player.pos.x : CORE.targetX;
+        const oz = targetIsPlayer ? player.pos.z : CORE.targetZ;
+        const dNow = Math.hypot(ox - this.pos.x, oz - this.pos.z);
+        if (dNow < def.strikeRange) {
+          if (targetIsPlayer) {
+            if (player.alive) onPlayerHit(this.damageAmt, this.pos);
+          } else {
+            onCoreHit(this.damageAmt);
+          }
+        }
       }
-      if (this.attackT >= BOT.windup + BOT.recover) {
+      if (this.attackT >= def.windup + BOT.recover) {
         this.state = 'hunt';
         this.cooldown = 0.5;
       }
@@ -255,7 +308,7 @@ export class Bot {
     for (const o of others) {
       if (o === this || !o.alive) continue;
       const sx = this.pos.x - o.pos.x, sz = this.pos.z - o.pos.z;
-      const minD = BOT.radius * 2;
+      const minD = BOT.radius * 2 * (this.scale + o.scale) * 0.5 + BOT.radius * 0.4;
       const d2 = sx * sx + sz * sz;
       if (d2 < minD * minD && d2 > 1e-9) {
         const d = Math.sqrt(d2);
@@ -269,8 +322,10 @@ export class Bot {
     // facing (model faces +Z)
     const spd = Math.hypot(this.vel.x, this.vel.z);
     if (spd > 0.15) {
-      const targetYaw = Math.atan2(this.vel.x, this.vel.z);
-      let d = targetYaw - this.yaw;
+      const facingTarget = this.state === 'windup'
+        ? Math.atan2(tx - this.pos.x, tz - this.pos.z)
+        : Math.atan2(this.vel.x, this.vel.z);
+      let d = facingTarget - this.yaw;
       while (d > Math.PI) d -= Math.PI * 2;
       while (d < -Math.PI) d += Math.PI * 2;
       this.yaw += d * Math.min(1, dt * 8);
@@ -286,11 +341,11 @@ export class Bot {
     // spear arm: idle carry vs windup/strike
     if (this.state === 'windup') {
       const t = this.attackT;
-      if (t < BOT.windup) {
-        const u = t / BOT.windup;
+      if (t < def.windup) {
+        const u = t / def.windup;
         this.armR.rotation.x = -0.5 - u * 1.5; // raise spear overhead/back
       } else {
-        const u = Math.min(1, (t - BOT.windup) / 0.12);
+        const u = Math.min(1, (t - def.windup) / 0.12);
         this.armR.rotation.x = -2.0 + u * 2.5; // thrust forward-down
       }
     } else {
@@ -317,7 +372,7 @@ export class Bot {
 
 export class BotManager {
   bots: Bot[] = [];
-  private queue = 0;
+  private queue: BotKind[] = [];
   private spawnTimer = 0;
   private gateFlip = false;
   private wave = 0;
@@ -330,13 +385,44 @@ export class BotManager {
   ) {}
 
   get aliveCount() { return this.bots.filter((b) => b.alive).length; }
-  get remaining() { return this.queue + this.aliveCount; }
+  get remaining() { return this.queue.length + this.aliveCount; }
   get currentWave() { return this.wave; }
+
+  /** Spawn order: ashigaru stream, runners woven in, brute(s) mid-wave. */
+  static buildQueue(wave: number): BotKind[] {
+    const cfg = waveConfig(wave);
+    const q: BotKind[] = [];
+    // interleave runners evenly through the ashigaru stream
+    const ash = cfg.kinds.ashigaru;
+    const run = cfg.kinds.runner;
+    let runnersLeft = run;
+    for (let i = 0; i < ash; i++) {
+      q.push('ashigaru');
+      if (runnersLeft > 0 && (i + 1) * run >= ash * (run - runnersLeft + 1)) {
+        q.push('runner');
+        runnersLeft--;
+      }
+    }
+    while (runnersLeft > 0) { q.push('runner'); runnersLeft--; }
+    // brutes arrive mid-to-late wave, never first
+    for (let b = 0; b < cfg.kinds.brute; b++) {
+      const at = Math.min(q.length, Math.floor(q.length * (0.55 + b * 0.2)));
+      q.splice(at, 0, 'brute');
+    }
+    return q;
+  }
+
+  /** Objective assignment per kind/wave. Exported for tests. */
+  static assignMode(kind: BotKind, wave: number, roll: number): BotMode {
+    if (kind === 'runner') return 'player';
+    if (kind === 'brute') return roll < 0.7 ? 'core' : 'player';
+    if (wave >= 3) return roll < 0.4 ? 'core' : 'player';
+    return 'player';
+  }
 
   startWave(wave: number) {
     this.wave = wave;
-    const cfg = waveConfig(wave);
-    this.queue = cfg.count;
+    this.queue = BotManager.buildQueue(wave);
     this.spawnTimer = 0.4;
     this.active = true;
   }
@@ -344,7 +430,7 @@ export class BotManager {
   reset(scene: THREE.Scene) {
     for (const b of this.bots) scene.remove(b.group);
     this.bots = [];
-    this.queue = 0;
+    this.queue = [];
     this.active = false;
     this.wave = 0;
   }
@@ -358,25 +444,35 @@ export class BotManager {
     player: PlayerLike,
     boxes: Box[],
     circles: Circle[],
-    onPlayerHit: (dmg: number) => void,
+    onPlayerHit: (dmg: number, fromPos: THREE.Vector3) => void,
+    onCoreHit: (dmg: number) => void,
   ) {
     // spawning
-    if (this.active && this.queue > 0 && this.aliveCount < WAVE.maxAlive) {
+    if (this.active && this.queue.length > 0 && this.aliveCount < WAVE.maxAlive) {
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0) {
         this.spawnTimer = WAVE.spawnInterval;
-        this.queue--;
+        const kind = this.queue.shift()!;
         this.gateFlip = !this.gateFlip;
         const gate = this.gates[this.gateFlip ? 0 : 1];
         const cfg = waveConfig(this.wave);
-        const bot = new Bot(gate, cfg.hp, cfg.speed, cfg.damage, (this.wave * 131 + this.bots.length * 17 + (Math.random() * 1000) | 0));
+        const def = KINDS[kind];
+        const mode = BotManager.assignMode(kind, this.wave, Math.random());
+        const bot = new Bot(
+          gate, kind,
+          Math.round(cfg.hp * def.hpMul),
+          cfg.speed * def.speedMul,
+          Math.round(cfg.damage * def.dmgMul),
+          mode,
+          (this.wave * 131 + this.bots.length * 17 + ((Math.random() * 1000) | 0)),
+        );
         this.scene.add(bot.group);
         this.bots.push(bot);
       }
     }
 
     for (const b of this.bots) {
-      if (b.state !== 'gone') b.update(dt, player, this.bots, boxes, circles, onPlayerHit);
+      if (b.state !== 'gone') b.update(dt, player, this.bots, boxes, circles, onPlayerHit, onCoreHit);
     }
     // prune fully gone
     if (this.bots.some((b) => b.state === 'gone')) {
@@ -384,7 +480,7 @@ export class BotManager {
       this.bots = this.bots.filter((b) => b.state !== 'gone');
     }
 
-    if (this.active && this.queue === 0 && this.aliveCount === 0) {
+    if (this.active && this.queue.length === 0 && this.aliveCount === 0) {
       this.active = false;
       this.onWaveCleared?.(this.wave);
     }

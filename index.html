@@ -42,6 +42,17 @@
       #prompt { position: fixed; left: 50%; bottom: 18%; transform: translateX(-50%); background: rgba(12,8,16,.78); border: 1px solid rgba(255,215,94,.55); border-radius: 6px; padding: 10px 18px; font-size: 15px; letter-spacing: 1px; pointer-events: none; opacity: 0; transition: opacity .15s; white-space: nowrap; }
       #prompt b { color: #ffd75e; }
       #reloadhint { position: fixed; left: 50%; top: 56%; transform: translateX(-50%); font-size: 15px; letter-spacing: 3px; color: #ffd75e; text-shadow: 0 1px 4px #000; pointer-events: none; opacity: 0; }
+      /* shrine bell (core) health */
+      #corewrap { position: fixed; left: 50%; top: 58px; transform: translateX(-50%); width: 270px; text-align: center; pointer-events: none; opacity: 0; transition: opacity .2s; text-shadow: 0 1px 4px #000; }
+      #corewrap .lbl { font-size: 11px; letter-spacing: 4px; opacity: .9; margin-bottom: 4px; }
+      #corebar-bg { height: 10px; background: rgba(0,0,0,.55); border: 1px solid rgba(255,215,94,.55); border-radius: 3px; overflow: hidden; }
+      #corebar { height: 100%; width: 100%; background: linear-gradient(90deg, #e0a63b, #ffd75e); transition: width .15s; }
+      #corewrap.attacking #corebar-bg { animation: corepulse .45s infinite alternate; }
+      @keyframes corepulse { from { border-color: rgba(255,215,94,.55); } to { border-color: #ff5347; box-shadow: 0 0 12px rgba(255,60,40,.8); } }
+      /* damage direction wedge */
+      #dmgdir { position: fixed; left: 50%; top: 50%; width: 150px; height: 150px; margin: -75px 0 0 -75px; pointer-events: none; opacity: 0; }
+      #dmgwedge { position: absolute; left: 50%; top: -8px; width: 44px; height: 46px; margin-left: -22px; border-radius: 50%; background: radial-gradient(ellipse at 50% 100%, rgba(255,45,20,.95), rgba(255,45,20,0) 70%); }
+      #bombline { font-size: 14px; letter-spacing: 3px; color: #ffb37a; margin-top: 2px; min-height: 18px; }
       /* damage vignette */
       #dmgvig { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, transparent 52%, rgba(160,10,0,.55) 100%); }
       /* overlays */
@@ -82,7 +93,14 @@
     <div id="ammowrap" class="hud">
       <div id="wname">YUMI BOW</div>
       <div id="ammo">∞</div>
+      <div id="bombline"></div>
     </div>
+
+    <div id="corewrap" class="hud">
+      <div class="lbl">SHRINE BELL</div>
+      <div id="corebar-bg"><div id="corebar"></div></div>
+    </div>
+    <div id="dmgdir"><div id="dmgwedge"></div></div>
 
     <div id="points" class="hud"><span class="lbl">POINTS</span><span id="pointsnum">0</span></div>
 
@@ -108,7 +126,9 @@
       <h2>DEFEND THE SHRINE · SURVIVE THE WAVES</h2>
       <div class="controls">
         <b>W A S D</b> move · <b>Mouse</b> look · <b>Click</b> attack · <b>Shift</b> sprint · <b>Space</b> jump<br/>
-        <b>1 / 2 / 3</b> weapons · <b>R</b> reload · at the shrine steps: <b>E</b> rifle/ammo · <b>Q</b> katana · <b>C</b> heal<br/>
+        <b>1 / 2 / 3</b> weapons · <b>R</b> reload · <b>Right-click</b> aim/draw bow · <b>F</b> throw bomb<br/>
+        at the shrine steps: <b>E</b> rifle/ammo · <b>Q</b> katana · <b>C</b> heal · <b>F</b> buy bomb (300)<br/>
+        From wave 3, some ashigaru attack the <b>shrine bell</b> — defend it!<br/>
         Headshots pay double. Don't let them reach you.
       </div>
       <button class="bigbtn" id="btn-play">▶ &nbsp;ENTER THE SHRINE</button>

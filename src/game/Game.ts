@@ -1,23 +1,31 @@
 import * as THREE from 'three';
-import { PLAYER, PRICES, WAVE } from './config';
-import { buildArena, PLAYER_SPAWN, BUY_POINT, type ArenaData } from './map';
+import { BOMB, CORE, PLAYER, PRICES, WAVE, blastDamage, rollDrop } from './config';
+import { buildArena, groundHeight, PLAYER_SPAWN, BUY_POINT, type ArenaData } from './map';
 import { Player, type InputState } from './player';
-import { WeaponSystem, WEAPONS, type WeaponId, type ShotTarget } from './weapons';
+import { WeaponSystem, WEAPONS, type WeaponId, type ShotTarget, type FireContext } from './weapons';
 import { BotManager, type PlayerLike } from './enemies';
 import { Economy } from './economy';
-import { Particles, Tracers } from './particles';
+import { Particles, Tracers, Motes } from './particles';
+import { Pickups } from './pickups';
 import { AudioSys } from './audio';
 import { Hud } from './hud';
 
 /*
- * Shrinefall game shell: renderer, dusk sky/lighting, input (pointer lock +
- * touch), states (menu orbit / playing / game over), wave loop, shop,
- * damage/regen. Scene fault-isolated per frame (1.22.1 lesson).
+ * Shrinefall game shell (Phase 2): renderer, dusk sky/lighting, input
+ * (pointer lock + touch, RMB aim / bow draw), states (menu orbit /
+ * playing / game over), wave loop, shrine-bell core objective, shop,
+ * bombs/pickups, damage feedback. Per-frame fault isolation throughout.
  */
 
 type GameState = 'menu' | 'playing' | 'gameover';
 
 const SUN_DIR = new THREE.Vector3(-0.55, 0.14, -0.4).normalize();
+
+interface Projectile {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  fuse: number;
+}
 
 export class Game {
   private renderer: THREE.WebGLRenderer;
@@ -36,6 +44,8 @@ export class Game {
   private economy = new Economy();
   private particles: Particles;
   private tracers: Tracers;
+  private motes: Motes;
+  private pickups: Pickups;
   private audio = new AudioSys();
   private hud = new Hud();
 
@@ -44,6 +54,7 @@ export class Game {
   private touchMode = false;
   private keys = new Set<string>();
   private triggerHeld = false;
+  private adsHeld = false;
   private lookDX = 0;
   private lookDY = 0;
 
@@ -59,6 +70,15 @@ export class Game {
   private touchFire = false;
   private touchJump = false;
   private lastAmmoText = '';
+
+  // Phase 2
+  private coreHp = CORE.maxHp;
+  private lastCoreHitAt = -99;
+  private bellShakeT = 0;
+  private shakeT = 0;
+  private projectiles: Projectile[] = [];
+  private bombGeo = new THREE.SphereGeometry(0.11, 10, 8);
+  private bombMat = new THREE.MeshStandardMaterial({ color: '#2b2b2e', roughness: 0.6, metalness: 0.4 });
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -101,6 +121,8 @@ export class Game {
     this.bots.onWaveCleared = (w) => this.onWaveCleared(w);
     this.particles = new Particles(this.scene);
     this.tracers = new Tracers(this.scene);
+    this.motes = new Motes(this.scene);
+    this.pickups = new Pickups(this.scene);
     const pl = this.player;
     this.playerLike = {
       pos: pl.pos,
@@ -156,6 +178,12 @@ export class Game {
 
   /* ---------------- input ---------------- */
 
+  private sensMulNow(): number {
+    if (this.weapons.isDrawing) return 0.75;
+    if (this.adsHeld && this.weapons.current === 'rifle') return 0.55;
+    return 1;
+  }
+
   private bindInput(canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
       if (e.repeat) { this.keys.add(e.code); return; }
@@ -166,6 +194,10 @@ export class Game {
       if (e.code === 'Digit2') this.trySwitch('rifle');
       if (e.code === 'Digit3') this.trySwitch('katana');
       if (e.code === 'KeyR') this.weapons.startReload();
+      if (e.code === 'KeyF') {
+        if (this.nearBuyPad() && this.buyBomb()) return;
+        this.throwBomb();
+      }
       if (this.nearBuyPad()) {
         if (e.code === 'KeyE') this.buyRifleOrAmmo();
         if (e.code === 'KeyQ') this.buyKatana();
@@ -173,6 +205,7 @@ export class Game {
       }
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    document.addEventListener('contextmenu', (e) => e.preventDefault());
 
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === canvas;
@@ -181,6 +214,7 @@ export class Game {
       } else if (this.state === 'playing' && !this.touchMode) {
         this.hud.showOverlay('pauseov');
         this.triggerHeld = false;
+        this.adsHeld = false;
       }
     });
 
@@ -194,22 +228,37 @@ export class Game {
     });
     document.addEventListener('mousemove', (e) => {
       if (!this.locked || this.state !== 'playing') return;
-      this.player.applyLook(e.movementX, e.movementY);
+      this.player.applyLook(e.movementX, e.movementY, this.sensMulNow());
       this.lookDX += e.movementX;
       this.lookDY += e.movementY;
     });
     document.addEventListener('mousedown', (e) => {
-      if (this.locked && e.button === 0) this.triggerHeld = true;
+      if (!this.locked || this.state !== 'playing') return;
+      if (e.button === 0) {
+        // left-click while drawing releases the arrow instead of quick-shot
+        if (this.weapons.isDrawing) this.weapons.releaseDraw(this.buildFireCtx());
+        else this.triggerHeld = true;
+      }
+      if (e.button === 2) {
+        this.adsHeld = true;
+        if (this.weapons.current === 'bow') {
+          this.weapons.beginDraw();
+          this.audio.drawStart();
+        }
+      }
     });
     document.addEventListener('mouseup', (e) => {
       if (e.button === 0) this.triggerHeld = false;
+      if (e.button === 2) {
+        this.adsHeld = false;
+        if (this.weapons.isDrawing) this.weapons.releaseDraw(this.buildFireCtx());
+      }
     });
 
     if (this.touchMode) this.bindTouch(canvas);
   }
 
   private bindTouch(canvas: HTMLCanvasElement) {
-    // left-half virtual joystick, right-half drag look
     const base = document.getElementById('stickbase')!;
     const knob = document.getElementById('stickknob')!;
     let stickId = -1, lookId = -1;
@@ -238,7 +287,7 @@ export class Game {
           knob.style.left = `${ox + dx * 40 - 24}px`;
           knob.style.top = `${oy + dy * 40 - 24}px`;
         } else if (t.identifier === lookId && this.state === 'playing') {
-          this.player.applyLook((t.clientX - lx) * 2.4, (t.clientY - ly) * 2.4);
+          this.player.applyLook((t.clientX - lx) * 2.4, (t.clientY - ly) * 2.4, this.sensMulNow());
           lx = t.clientX; ly = t.clientY;
         }
       }
@@ -281,10 +330,17 @@ export class Game {
   private startGame() {
     this.audio.unlock();
     this.audio.startAmbient();
+    this.audio.startMusic();
+    this.audio.setIntensity(0);
     this.player.reset(PLAYER_SPAWN);
     this.economy.reset();
     this.weapons.reset();
     this.bots.reset(this.scene);
+    this.pickups.clear();
+    for (const p of this.projectiles) this.scene.remove(p.mesh);
+    this.projectiles = [];
+    this.coreHp = CORE.maxHp;
+    this.lastCoreHitAt = -99;
     this.wave = 0;
     this.intermissionT = 0;
     this.lastDamageAt = -99;
@@ -294,6 +350,9 @@ export class Game {
     this.hud.showGameHud(true);
     this.hud.setHealth(this.player.hp, PLAYER.maxHp);
     this.hud.setPoints(0);
+    this.hud.setCore(1, false);
+    this.hud.setBombs(0);
+    this.hud.setAmmo('∞', WEAPONS.bow.name);
     if (!this.touchMode) {
       const canvas = this.renderer.domElement;
       canvas.requestPointerLock();
@@ -305,7 +364,11 @@ export class Game {
     this.wave++;
     this.bots.startWave(this.wave);
     this.audio.waveHorn();
-    this.hud.banner(`WAVE ${this.wave}`, 'The ashigaru come through the east and west gates', 3);
+    this.audio.setIntensity(this.wave >= 2 ? 1 : 0);
+    const sub = this.wave >= 3
+      ? 'Some ashigaru strike the shrine BELL — defend it!'
+      : 'The ashigaru come through the east and west gates';
+    this.hud.banner(`WAVE ${this.wave}`, sub, 3);
     this.hud.setWave(this.wave, this.bots.remaining, 'fight');
   }
 
@@ -318,13 +381,17 @@ export class Game {
     this.intermissionT = WAVE.intermission;
   }
 
-  private gameOver() {
+  private gameOver(reason: 'player' | 'core') {
     this.state = 'gameover';
     this.triggerHeld = false;
+    this.audio.setIntensity(0);
     if (document.pointerLockElement) document.exitPointerLock();
+    const h1 = document.querySelector('#gameoverov h1');
+    if (h1) h1.textContent = reason === 'core' ? 'THE BELL IS SHATTERED' : 'YOU FALL';
     const e = this.economy;
     this.hud.showOverlay(
       'gameoverov',
+      `${reason === 'core' ? 'The shrine bell was struck apart.<br/>' : ''}` +
       `Waves survived <b style="color:#ffd75e">${this.wave}</b><br/>` +
       `Kills <b style="color:#ffd75e">${e.totalKills}</b> · Headshots <b style="color:#ffd75e">${e.headshotKills}</b><br/>` +
       `Points <b style="color:#ffd75e">${e.points}</b>`,
@@ -333,17 +400,39 @@ export class Game {
     this.weapons.setRigVisible(false);
   }
 
-  private damagePlayer(dmg: number) {
+  private damagePlayer(dmg: number, fromPos?: THREE.Vector3) {
     if (this.state !== 'playing' || this.player.dead) return;
     this.player.hp -= dmg;
     this.lastDamageAt = this.elapsed;
     this.audio.hurt();
     this.hud.damageFlash(Math.min(1, dmg / 26));
+    if (fromPos) {
+      // direction indicator: angle relative to camera forward (0=ahead, +=right)
+      const f = this.player.forwardXZ();
+      const r = this.player.rightXZ();
+      const dx = fromPos.x - this.player.pos.x;
+      const dz = fromPos.z - this.player.pos.z;
+      const rel = Math.atan2(dx * r.x + dz * r.z, dx * f.x + dz * f.z);
+      this.hud.showDamageDir(rel);
+    }
     this.hud.setHealth(this.player.hp, PLAYER.maxHp);
     if (this.player.hp <= 0) {
       this.player.hp = 0;
       this.player.dead = true;
-      this.gameOver();
+      this.gameOver('player');
+    }
+  }
+
+  private onCoreHit(dmg: number) {
+    if (this.state !== 'playing') return;
+    this.coreHp -= dmg;
+    this.lastCoreHitAt = this.elapsed;
+    this.bellShakeT = 0.35;
+    this.audio.bellHit();
+    this.hud.setCore(this.coreHp / CORE.maxHp, true);
+    if (this.coreHp <= 0) {
+      this.coreHp = 0;
+      this.gameOver('core');
     }
   }
 
@@ -370,7 +459,6 @@ export class Game {
       this.weapons.switchTo('rifle');
     }
     this.hud.setPoints(this.economy.points);
-    // refresh prompt next frame via loop (point changed)
   }
 
   private buyKatana() {
@@ -390,29 +478,141 @@ export class Game {
     this.hud.setPoints(this.economy.points);
   }
 
+  private buyBomb(): boolean {
+    if (!this.economy.buyBomb()) {
+      if (this.economy.bombs < BOMB.maxCarry) this.audio.denied();
+      return false;
+    }
+    this.audio.buy();
+    this.hud.setPoints(this.economy.points);
+    this.hud.setBombs(this.economy.bombs);
+    return true;
+  }
+
+  /* ---------------- bombs ---------------- */
+
+  private throwBomb() {
+    if (this.state !== 'playing' || this.player.dead) return;
+    if (!this.economy.useBomb()) { this.audio.denied(); return; }
+    this.hud.setBombs(this.economy.bombs);
+    const mesh = new THREE.Mesh(this.bombGeo, this.bombMat);
+    const eye = this.player.eyePos();
+    mesh.position.copy(eye).addScaledVector(this.player.camDir(), 0.6);
+    mesh.castShadow = true;
+    this.scene.add(mesh);
+    const vel = this.player.camDir().multiplyScalar(16);
+    vel.y += 3.2;
+    this.projectiles.push({ mesh, vel, fuse: BOMB.fuse });
+    this.audio.swing();
+  }
+
+  private explodeBomb(at: THREE.Vector3) {
+    this.audio.explosion();
+    this.particles.burst(at, '#ff9a3c', 26, 4.5, 0.7, 5);
+    this.particles.burst(at, '#8a8078', 18, 3, 0.9, 2);
+    this.particles.burst(at, '#ffd75e', 12, 6, 0.4, 6);
+    const dp = Math.hypot(this.player.pos.x - at.x, this.player.pos.z - at.z);
+    if (dp < 9) this.shakeT = Math.max(this.shakeT, 0.4 * (1 - dp / 9) + 0.1);
+    for (const bot of [...this.bots.bots]) {
+      if (!bot.alive) continue;
+      const d = Math.hypot(bot.pos.x - at.x, bot.pos.z - at.z);
+      const dmg = blastDamage(d);
+      if (dmg <= 0) continue;
+      const knock = new THREE.Vector3(bot.pos.x - at.x, 0, bot.pos.z - at.z);
+      const kl = knock.length() || 1;
+      knock.multiplyScalar(((BOMB.radius - Math.min(BOMB.radius, d)) / BOMB.radius) * 9 / kl);
+      if (bot.damage(dmg, knock)) this.onBotKilled(bot, false);
+    }
+  }
+
+  private updateProjectiles(dt: number) {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.fuse -= dt;
+      p.vel.y -= 13 * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mesh.rotation.x += dt * 9;
+      p.mesh.rotation.z += dt * 5;
+      this.particles.burst(p.mesh.position, '#ffb85e', 1, 0.25, 0.28, -0.5);
+      const ground = groundHeight(p.mesh.position.x, p.mesh.position.z);
+      if (p.mesh.position.y <= ground + 0.12 || p.fuse <= 0) {
+        p.mesh.position.y = Math.max(p.mesh.position.y, ground + 0.12);
+        this.explodeBomb(p.mesh.position.clone());
+        this.scene.remove(p.mesh);
+        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
   /* ---------------- combat callbacks ---------------- */
 
   private buildTargets(): ShotTarget[] {
     return this.bots.bots.filter((b) => b.alive).map((b) => b.shotTarget());
   }
 
-  private onBotHit(id: number, headshot: boolean, point: THREE.Vector3, knock: THREE.Vector3) {
+  private buildFireCtx(): FireContext {
+    this.camera.updateMatrixWorld();
+    const muzzle = new THREE.Vector3();
+    this.weapons.muzzleWorld(muzzle);
+    return {
+      eye: this.player.eyePos(),
+      dir: this.player.camDir(),
+      targets: this.buildTargets(),
+      walls: this.arena.testWalls,
+      muzzleWorld: muzzle,
+      adsMul: this.weapons.current === 'rifle' ? 1 - 0.65 * this.weapons.adsBlend : 1,
+      onBotHit: (id, hs, pt, knock, mul) => this.onBotHit(id, hs, pt, knock, mul),
+      onWallHit: (pt) => this.particles.burst(pt, '#b8a888', 6, 1.3, 0.32, 3.5),
+      onShootSound: (id) => {
+        if (id === 'rifle') this.audio.shootRifle();
+        else if (id === 'bow') this.audio.shootBow();
+        else this.audio.swing();
+      },
+      onDryFire: () => this.audio.dryClick(),
+      tracer: (from, to, color) => this.tracers.fire(from, to, color),
+    };
+  }
+
+  private onBotHit(id: number, headshot: boolean, point: THREE.Vector3, knock: THREE.Vector3, damageMul = 1) {
     const bot = this.bots.findBot(id);
     if (!bot || !bot.alive) return;
     const def = WEAPONS[this.weapons.current];
-    const dmg = def.damage * (headshot ? def.headshotMul : 1);
+    const dmg = def.damage * (headshot ? def.headshotMul : 1) * damageMul;
     const died = bot.damage(dmg, knock);
-    // blood-dark burst + a few sparks
     this.particles.burst(point, '#7d1a12', headshot ? 16 : 10, 2.2, 0.4, 7);
     this.hud.hitmarkerShow(headshot);
     if (headshot) this.audio.headshot();
     else this.audio.hitFlesh();
-    if (died) {
-      this.audio.botDie();
-      const pts = this.economy.awardKill(headshot);
-      this.hud.setPoints(this.economy.points);
-      this.particles.burst(point, '#ffd75e', 8, 1.6, 0.5, 4);
-      void pts;
+    if (died) this.onBotKilled(bot, headshot);
+  }
+
+  private onBotKilled(bot: { id: number; kind: string; pos: THREE.Vector3 }, headshot: boolean) {
+    this.audio.botDie();
+    this.economy.awardKill(headshot);
+    this.hud.setPoints(this.economy.points);
+    this.particles.burst(bot.pos.clone().setY(bot.pos.y + 1), '#ffd75e', 8, 1.6, 0.5, 4);
+    const drop = rollDrop(() => Math.random(), bot.kind === 'brute');
+    if (drop) this.pickups.spawn(drop, bot.pos.clone());
+  }
+
+  private onPickup(kind: 'health' | 'ammo', at: THREE.Vector3) {
+    this.audio.pickup();
+    this.particles.burst(at.clone().setY(at.y + 0.4), kind === 'health' ? '#7dff8a' : '#ffd75e', 10, 1.6, 0.45, 3);
+    if (kind === 'health') {
+      if (this.player.hp < PLAYER.maxHp) {
+        this.player.hp = Math.min(PLAYER.maxHp, this.player.hp + 30);
+        this.hud.setHealth(this.player.hp, PLAYER.maxHp);
+      } else {
+        this.economy.points += 40;
+        this.hud.setPoints(this.economy.points);
+      }
+    } else {
+      if (this.economy.ownsRifle) {
+        this.economy.rifleReserve = Math.min(128, this.economy.rifleReserve + 24);
+      } else {
+        this.economy.points += 75;
+        this.hud.setPoints(this.economy.points);
+      }
     }
   }
 
@@ -448,9 +648,20 @@ export class Game {
     this.hud.update(dt);
     this.particles.update(dt);
     this.tracers.update(dt);
+    this.motes.update(dt, this.elapsed);
+
+    // lantern flicker + bell shake (all states)
+    this.arena.lanternLights.forEach((l, i) => {
+      l.intensity = 14 * (0.82 + 0.18 * Math.sin(this.elapsed * 11 + i * 2.7) * Math.sin(this.elapsed * 5.3 + i));
+    });
+    if (this.bellShakeT > 0) {
+      this.bellShakeT -= dt;
+      const s = Math.max(0, this.bellShakeT / 0.35);
+      this.arena.bell.rotation.z = Math.sin(this.elapsed * 45) * 0.16 * s;
+      if (this.bellShakeT <= 0) this.arena.bell.rotation.z = 0;
+    }
 
     if (this.state === 'menu') {
-      // attract orbit
       this.menuAngle += dt * 0.07;
       const r = 21;
       this.camera.position.set(
@@ -462,7 +673,6 @@ export class Game {
       return;
     }
     if (this.state === 'gameover') {
-      // death cam: settle to the ground, slight tilt
       this.camera.position.set(this.player.pos.x, this.player.pos.y + 0.45, this.player.pos.z);
       this.camera.rotation.set(this.player.pitch * 0.4, this.player.yaw, 0.5);
       return;
@@ -493,14 +703,26 @@ export class Game {
       this.hud.setHealth(this.player.hp, PLAYER.maxHp);
     }
 
-    // camera from player
+    // camera from player (+ explosion shake)
+    this.shakeT = Math.max(0, this.shakeT - dt * 1.6);
+    const shX = this.shakeT > 0.01 ? (Math.random() - 0.5) * this.shakeT * 0.14 : 0;
+    const shY = this.shakeT > 0.01 ? (Math.random() - 0.5) * this.shakeT * 0.14 : 0;
     this.camera.position.copy(this.player.camera().pos);
     const strafeTilt = (this.keys.has('KeyA') ? 1 : 0) - (this.keys.has('KeyD') ? 1 : 0);
     this.camera.rotation.set(
-      this.player.pitch,
-      this.player.yaw,
+      this.player.pitch + shX,
+      this.player.yaw + shY,
       strafeTilt * 0.012 + Math.cos(this.player.bobPhase) * 0.004 * this.player.bobAmount,
     );
+
+    // FOV: rifle ADS tightens, bow draw mild zoom
+    let targetFov = 74;
+    if (this.weapons.isDrawing) targetFov = 63;
+    else if (this.adsHeld && this.weapons.current === 'rifle') targetFov = 52;
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 12);
+      this.camera.updateProjectionMatrix();
+    }
 
     // weapons
     const hSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
@@ -509,32 +731,14 @@ export class Game {
       speedNorm: Math.min(1, hSpeed / PLAYER.walkSpeed),
       lookDX: this.lookDX,
       lookDY: this.lookDY,
+      ads: this.adsHeld && this.weapons.current === 'rifle',
     });
     this.lookDX = 0;
     this.lookDY = 0;
 
     const firing = (this.triggerHeld && this.locked) || this.touchFire;
-    if (firing && !this.player.dead) {
-      this.camera.updateMatrixWorld();
-      const muzzle = new THREE.Vector3();
-      this.weapons.muzzleWorld(muzzle);
-      const eye = this.player.eyePos();
-      this.weapons.tryFire({
-        eye,
-        dir: this.player.camDir(),
-        targets: this.buildTargets(),
-        walls: this.arena.testWalls,
-        muzzleWorld: muzzle,
-        onBotHit: (id, hs, pt, knock) => this.onBotHit(id, hs, pt, knock),
-        onWallHit: (pt) => this.particles.burst(pt, '#b8a888', 6, 1.3, 0.32, 3.5),
-        onShootSound: (id) => {
-          if (id === 'rifle') this.audio.shootRifle();
-          else if (id === 'bow') this.audio.shootBow();
-          else this.audio.swing();
-        },
-        onDryFire: () => this.audio.dryClick(),
-        tracer: (from, to, color) => this.tracers.fire(from, to, color),
-      });
+    if (firing && !this.player.dead && !this.weapons.isDrawing) {
+      this.weapons.tryFire(this.buildFireCtx());
     }
     const ammoKey = `${this.weapons.current}|${this.weapons.ammoText}`;
     if (ammoKey !== this.lastAmmoText) {
@@ -546,9 +750,21 @@ export class Game {
       this.weapons.startReload();
     }
 
-    // bots
-    this.bots.update(dt, this.playerLike, this.arena.boxes, this.arena.circles, (dmg) => this.damagePlayer(dmg));
+    // bombs + pickups
+    this.updateProjectiles(dt);
+    this.pickups.update(dt, this.player.pos, (kind, at) => this.onPickup(kind, at));
+
+    // bots (Phase 2: two hit callbacks — player / shrine bell)
+    this.bots.update(
+      dt, this.playerLike, this.arena.boxes, this.arena.circles,
+      (dmg, fromPos) => this.damagePlayer(dmg, fromPos),
+      (dmg) => this.onCoreHit(dmg),
+    );
     this.hud.setWave(this.wave, this.bots.remaining, this.bots.remaining === 0 && this.intermissionT > 0 ? 'breather' : 'fight');
+    // core "under attack" warning while a strike landed recently
+    if (this.elapsed - this.lastCoreHitAt < 2.5) {
+      this.hud.setCore(this.coreHp / CORE.maxHp, true);
+    }
 
     // intermission -> next wave
     if (this.intermissionT > 0) {
@@ -573,7 +789,7 @@ export class Game {
       this.hud.setDebug(
         `FPS ${this.fpsEma.toFixed(0)} · calls ${this.renderer.info.render.calls}\n` +
         `pos ${this.player.pos.x.toFixed(1)}, ${this.player.pos.y.toFixed(1)}, ${this.player.pos.z.toFixed(1)}\n` +
-        `bots ${this.bots.aliveCount} (+${this.bots.remaining}) · wave ${this.wave}`,
+        `bots ${this.bots.aliveCount} (+${this.bots.remaining}) · wave ${this.wave} · bell ${Math.ceil(this.coreHp)}`,
       );
     } else if (!this.debugOn) {
       this.hud.setDebug(null);

@@ -14,21 +14,85 @@ export const PLAYER = {
   regenRate: 16, // hp/s
 };
 
+export type BotKind = 'ashigaru' | 'runner' | 'brute';
+
 export interface WaveCfg {
-  count: number;
-  hp: number;
+  count: number; // total heads
+  hp: number; // ashigaru base hp (kinds multiply)
   speed: number;
   damage: number;
+  kinds: Record<BotKind, number>;
 }
 
-/** Wave scaling — pure function, unit-tested. */
+/** Wave scaling + enemy composition — pure function, unit-tested. */
 export function waveConfig(wave: number): WaveCfg {
+  const total = 6 + wave * 3;
+  const runners = wave >= 2 ? Math.floor(total * 0.25) : 0;
+  const brutes = wave >= 4 ? 1 + Math.floor((wave - 4) / 3) : 0;
+  const ashigaru = Math.max(3, total - runners - brutes);
   return {
-    count: 6 + wave * 3,
+    count: ashigaru + runners + brutes,
     hp: 100 + (wave - 1) * 22,
     speed: Math.min(2.2 + wave * 0.08, 3.4),
     damage: 12 + Math.min(wave - 1, 6),
+    kinds: { ashigaru, runner: runners, brute: brutes },
   };
+}
+
+export interface KindDef {
+  hpMul: number;
+  speedMul: number;
+  dmgMul: number;
+  scale: number;
+  windup: number; // spear wind-up seconds
+  attackRange: number;
+  strikeRange: number;
+  knockResist: number; // 0..1 damage taken by knockback
+  torso: string;
+}
+
+export const KINDS: Record<BotKind, KindDef> = {
+  ashigaru: { hpMul: 1, speedMul: 1, dmgMul: 1, scale: 1, windup: 0.45, attackRange: 2.0, strikeRange: 2.3, knockResist: 0, torso: '#33415e' },
+  runner: { hpMul: 0.45, speedMul: 1.55, dmgMul: 0.7, scale: 0.92, windup: 0.18, attackRange: 1.8, strikeRange: 2.1, knockResist: -0.2, torso: '#6e3326' },
+  brute: { hpMul: 4.2, speedMul: 0.62, dmgMul: 2.2, scale: 1.45, windup: 0.7, attackRange: 2.4, strikeRange: 3.0, knockResist: 0.75, torso: '#3a3348' },
+};
+
+/** Shrine core (the bell) — Phase 2 objective. */
+export const CORE = {
+  maxHp: 300,
+  targetX: 0,
+  targetZ: -15.2, // ground point in front of the shrine porch where bell-strikers gather
+  arriveDist: 1.6,
+};
+
+/** Throwable ashigaru bomb (F key). */
+export const BOMB = {
+  price: 300,
+  maxCarry: 3,
+  radius: 4.2,
+  maxDamage: 220,
+  fuse: 1.4,
+};
+
+/** Pure blast falloff: full damage at centre, 0 at edge. */
+export function blastDamage(dist: number): number {
+  const f = Math.max(0, 1 - dist / BOMB.radius);
+  return Math.round(BOMB.maxDamage * f * f * 0.4 + BOMB.maxDamage * f * 0.6);
+}
+
+/** Bow draw curve: quick-tap 0.45× → full draw 1× damage. */
+export function bowDrawMul(charge: number): number {
+  const c = Math.max(0, Math.min(1, charge));
+  return 0.45 + 0.55 * c;
+}
+
+/** Pickup drop roll. rng() in [0,1). Brutes always drop health. */
+export function rollDrop(rng: () => number, isBrute: boolean): 'health' | 'ammo' | null {
+  if (isBrute) return 'health';
+  const r = rng();
+  if (r < 0.04) return 'health';
+  if (r < 0.09) return 'ammo';
+  return null;
 }
 
 export const WAVE = {

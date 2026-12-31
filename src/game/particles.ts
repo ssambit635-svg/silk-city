@@ -90,6 +90,48 @@ export class Particles {
   }
 }
 
+/* ---- ambient drifting motes (embers over the courtyard) ---- */
+
+export class Motes {
+  readonly points: THREE.Points;
+  private pos: Float32Array;
+  private geo: THREE.BufferGeometry;
+  private count: number;
+
+  constructor(scene: THREE.Scene, count = 130) {
+    this.count = count;
+    this.pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      this.pos[i * 3] = (Math.random() - 0.5) * 56;
+      this.pos[i * 3 + 1] = Math.random() * 5;
+      this.pos[i * 3 + 2] = (Math.random() - 0.5) * 56;
+    }
+    this.geo = new THREE.BufferGeometry();
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
+    const mat = new THREE.PointsMaterial({
+      color: '#ffb85e', size: 0.055, transparent: true, opacity: 0.75,
+      blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true,
+    });
+    this.points = new THREE.Points(this.geo, mat);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = 4;
+    scene.add(this.points);
+  }
+
+  update(dt: number, t: number) {
+    for (let i = 0; i < this.count; i++) {
+      const i3 = i * 3;
+      this.pos[i3 + 1] += dt * 0.12;
+      this.pos[i3] += Math.sin(t * 0.7 + i * 1.7) * dt * 0.25;
+      this.pos[i3 + 2] += Math.cos(t * 0.55 + i * 2.3) * dt * 0.25;
+      if (this.pos[i3 + 1] > 5.5) this.pos[i3 + 1] = 0.1;
+      if (this.pos[i3] > 28) this.pos[i3] = -28; else if (this.pos[i3] < -28) this.pos[i3] = 28;
+      if (this.pos[i3 + 2] > 28) this.pos[i3 + 2] = -28; else if (this.pos[i3 + 2] < -28) this.pos[i3 + 2] = 28;
+    }
+    (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+  }
+}
+
 /* ---- pooled tracers (stretched thin boxes) ---- */
 
 interface Tracer {

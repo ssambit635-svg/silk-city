@@ -45,12 +45,54 @@ deliberately small enough to be predictable headlessly:
 - Tests caught real bugs pre-ship: jump killed by step-up glue, WeaponSystem
   constructor order crash, bot pack overlap — all fixed + regression checks
 
+## Phase 2 — core defense, enemy variety, weapon feel (2026-12-31)
+
+Recommended by agent, approved + implemented same turn ("layer -2 mein
+next kya add karna chiye, recommend karo aur simultaneously add karo") —
+landed on the same branch/PR #10 before the Phase 0.1 merge so the owner
+playtests one build.
+
+- **Shrine bell core objective**: 300 HP bell at the shrine porch. From
+  wave 3, ashigaru get a `core` mode (40%; brutes 70%) — they walk past
+  the player to the bell attack point and strike it. Bell HP bar HUD
+  with red pulse while under attack; bell shakes + clangs on hits;
+  core destroyed = run over (distinct game-over text). Player-death
+  remains the other lose condition.
+- **Bot kinds**: runner (×0.45 HP, ×1.55 speed, fast 0.18 s wind-up,
+  wave 2+, always hunts player), brute (×4.2 HP, ×0.62 speed, ×2.2 dmg,
+  1.45× scale, 75% knockback resist, iron cap/plates, wave 4+, mid-wave
+  spawns). Wave composition is table-driven in `waveConfig`; spawn queue
+  interleaves runners, inserts brutes at ~55%+.
+- **Weapon feel**: right-click ADS for rifle (FOV 74→52, spread ×0.35,
+  viewmodel centres, sens ×0.55); bow hold-to-draw (RMB down/up or LMB
+  release; damage 0.45×→1× over 0.55 s, quick-tap stays weak), mild
+  draw zoom. `damageMul` plumbed through the fire context.
+- **Pickups**: health vial (+30 HP, or +40 pts if full) at 4% and ammo
+  pouch (+24 reserve, or +75 pts pre-rifle) at 5% per kill; brutes
+  always drop health. Bob/spin/glow, 25 s expiry.
+- **Bomb (F)**: 300 pts at the pad (max 3 carried); arcing projectile,
+  1.4 s fuse/ground burst, falloff damage (220 centre, 4.2 m), knockback,
+  screen shake scaled by distance.
+- **Ambience/audio**: drifting ember motes, lantern light flicker,
+  generative WebAudio music (taiko + miyako-bushi pentatonic koto
+  plucks; intensity rises from wave 2), bell clang, explosion boom,
+  bow-draw creak, pickup chime.
+- **Damage direction indicator**: red wedge rotates to the attacker
+  side (relative bearing), fades in 0.85 s.
+- Tests: +38 checks (composition/queue/mode tables, kind hitboxes,
+  knockback resist displacement, core-mode bell strikes, player-mode
+  restraint, draw curve + release integration, blast falloff, drop
+  rolls, bomb economy, pickup collection). Suite bug caught + fixed:
+  spawn-queue runner double-count. 95/95 pass, build clean.
+
 ### Pending owner playtest (visual verification happens here)
 
 - First-frame framing at spawn (shrine centred? lanterns visible?)
 - Weapon viewmodel sizes/positions, muzzle flash feel
 - Bot readability at dusk, gate entry behaviour in the wild
 - Difficulty curve waves 1–3, audio levels
+- Phase 2: bell-defense readability (do core-runners read clearly?),
+  brute size/presence, ADS/draw feel, bomb juice, music loudness
 
 ## Scope guardrails
 

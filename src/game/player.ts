@@ -51,9 +51,9 @@ export class Player {
     this.landDip = 0;
   }
 
-  applyLook(dx: number, dy: number) {
-    this.yaw -= dx * 0.0022;
-    this.pitch -= dy * 0.0022;
+  applyLook(dx: number, dy: number, sensMul = 1) {
+    this.yaw -= dx * 0.0022 * sensMul;
+    this.pitch -= dy * 0.0022 * sensMul;
     const lim = Math.PI / 2 - 0.02;
     this.pitch = Math.max(-lim, Math.min(lim, this.pitch));
   }

@@ -27,9 +27,14 @@ export class Hud {
   private reloadhint = el('reloadhint');
   private dmgvig = el('dmgvig');
   private debugEl = el('debug');
+  private corewrap = el('corewrap');
+  private corebar = el('corebar');
+  private bombline = el('bombline');
+  private dmgdir = el('dmgdir');
 
   private bannerUntil = 0;
   private hitUntil = 0;
+  private dmgDirUntil = 0;
   private dmgOpacity = 0;
   private time = 0;
   private lastHp = 100;
@@ -45,6 +50,7 @@ export class Hud {
     this.ammowrap.style.opacity = o;
     this.pointsWrap.style.opacity = o;
     this.waveinfo.style.opacity = o;
+    this.corewrap.style.opacity = o;
     if (!v) this.setPrompt(null);
   }
 
@@ -99,6 +105,22 @@ export class Hud {
     }
   }
 
+  setCore(frac: number, attacking: boolean) {
+    this.corebar.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+    this.corewrap.classList.toggle('attacking', attacking);
+  }
+
+  setBombs(n: number) {
+    this.bombline.textContent = n > 0 ? `BOMBS ×${n} [F]` : '';
+  }
+
+  /** relAngle: 0 = attacker ahead, + = clockwise (right). */
+  showDamageDir(relAngle: number) {
+    this.dmgdir.style.transform = `rotate(${relAngle}rad)`;
+    this.dmgdir.style.opacity = '1';
+    this.dmgDirUntil = this.time + 0.85;
+  }
+
   setReloading(v: boolean) {
     this.reloadhint.style.opacity = v ? '1' : '0';
   }
@@ -124,6 +146,10 @@ export class Hud {
     if (this.bannerUntil && this.time > this.bannerUntil) {
       this.bannerEl.style.opacity = '0';
       this.bannerUntil = 0;
+    }
+    if (this.dmgDirUntil && this.time > this.dmgDirUntil) {
+      this.dmgdir.style.opacity = '0';
+      this.dmgDirUntil = 0;
     }
     if (this.hitUntil && this.time > this.hitUntil) {
       this.hitmarker.style.opacity = '0';

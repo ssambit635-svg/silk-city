@@ -51,15 +51,15 @@ check('rayBox side miss', rayBox(V(3, 1.6, 0), north, wall) === -1);
 
 // bot damage/death + Game-side damage math replica
 {
-  const bot = new Bot(GATES[0], 100, 2.4, 12, 7);
+  const bot = new Bot(GATES[0], 'ashigaru', 100, 2.4, 12, 'player', 7);
   const bodyDmg = WEAPONS.bow.damage;
   const died1 = bot.damage(bodyDmg); // 110 > 100
   check('bow body shot kills wave-1 bot', died1 && !bot.alive);
-  const bot2 = new Bot(GATES[0], 250, 2.4, 12, 8);
+  const bot2 = new Bot(GATES[0], 'ashigaru', 250, 2.4, 12, 'player', 8);
   const headDmg = WEAPONS.rifle.damage * WEAPONS.rifle.headshotMul; // 286
   const died2 = bot2.damage(headDmg, V(0, 0, -1));
   check('rifle headshot kills 250hp bot', died2);
-  const bot3 = new Bot(GATES[0], 300, 2.4, 12, 9);
+  const bot3 = new Bot(GATES[0], 'ashigaru', 300, 2.4, 12, 'player', 9);
   check('rifle headshot does NOT kill 300hp bot', !bot3.damage(headDmg) && bot3.hp === 300 - Math.round(headDmg) || bot3.hp === 300 - headDmg);
 }
 

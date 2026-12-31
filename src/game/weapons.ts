@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { bowDrawMul } from './config';
 import type { Box } from './map';
 import { glowTexture } from './textures';
 
@@ -34,6 +35,8 @@ export interface ShotTarget {
   id: number;
   head: THREE.Vector3;
   body: THREE.Vector3;
+  headR?: number; // default HEAD_R (brutes are bigger)
+  bodyR?: number;
   alive: boolean;
 }
 
@@ -97,12 +100,12 @@ export function computeShot(
   }
   for (const tg of targets) {
     if (!tg.alive) continue;
-    const th = raySphere(origin, dir, tg.head, HEAD_R);
+    const th = raySphere(origin, dir, tg.head, tg.headR ?? HEAD_R);
     if (th >= 0 && th < best.dist) {
       best = { kind: 'bot', targetId: tg.id, headshot: true, point: origin.clone().addScaledVector(dir, th), dist: th };
       continue;
     }
-    const tb = raySphere(origin, dir, tg.body, BODY_R);
+    const tb = raySphere(origin, dir, tg.body, tg.bodyR ?? BODY_R);
     if (tb >= 0 && tb < best.dist) {
       best = { kind: 'bot', targetId: tg.id, headshot: false, point: origin.clone().addScaledVector(dir, tb), dist: tb };
     }
@@ -139,11 +142,13 @@ export interface FireContext {
   targets: ShotTarget[];
   walls: Box[];
   muzzleWorld: THREE.Vector3;
-  onBotHit(targetId: number, headshot: boolean, point: THREE.Vector3, knock: THREE.Vector3): void;
+  onBotHit(targetId: number, headshot: boolean, point: THREE.Vector3, knock: THREE.Vector3, damageMul: number): void;
   onWallHit(point: THREE.Vector3): void;
   onShootSound(id: WeaponId): void;
   onDryFire(): void;
   tracer(from: THREE.Vector3, to: THREE.Vector3, color: string): void;
+  /** ADS spread multiplier (1 = hip fire). */
+  adsMul?: number;
 }
 
 export class WeaponSystem {
@@ -161,6 +166,9 @@ export class WeaponSystem {
   private swayX = 0;
   private swayY = 0;
   private bobPhase = 0;
+  drawing = false; // bow RMB draw in progress
+  drawCharge = 0; // 0..1
+  adsBlend = 0; // 0 hip .. 1 aimed (rifle ADS / bow draw zoom)
 
   private rig = new THREE.Group();
   private models: Record<WeaponId, THREE.Group> = {} as Record<WeaponId, THREE.Group>;
@@ -284,6 +292,8 @@ export class WeaponSystem {
 
   switchTo(id: WeaponId) {
     if (this.reloading > 0) return;
+    this.drawing = false;
+    this.drawCharge = 0;
     this.showOnly(id);
     this.cooldown = Math.max(this.cooldown, 0.25);
   }
@@ -313,6 +323,22 @@ export class WeaponSystem {
     this.reloading = def.reloadTime;
   }
 
+  beginDraw() {
+    if (this.current !== 'bow' || this.cooldown > 0) return;
+    this.drawing = true;
+    this.drawCharge = 0;
+  }
+
+  get isDrawing() { return this.drawing; }
+
+  /** Release a drawn bow shot through the normal fire path. */
+  releaseDraw(ctx: FireContext): boolean {
+    if (!this.drawing) return false;
+    const fired = this.tryFire(ctx);
+    this.drawing = false;
+    return fired;
+  }
+
   /** Returns true if a shot/attack actually happened. */
   tryFire(ctx: FireContext): boolean {
     if (this.cooldown > 0 || this.reloading > 0) return false;
@@ -325,7 +351,7 @@ export class WeaponSystem {
       const hits = katanaTargets(ctx.eye, ctx.dir, ctx.targets);
       const knock = new THREE.Vector3(ctx.dir.x, 0, ctx.dir.z).normalize();
       for (const h of hits) {
-        ctx.onBotHit(h.id, false, h.body.clone(), knock.clone().multiplyScalar(5));
+        ctx.onBotHit(h.id, false, h.body.clone(), knock.clone().multiplyScalar(5), 1);
       }
       return true; // attack swung
     }
@@ -342,7 +368,8 @@ export class WeaponSystem {
     }
     this.cooldown = def.cooldown;
 
-    const spread = this.current === 'rifle' ? 0.0075 : 0.002;
+    const adsMul = ctx.adsMul ?? 1;
+    const spread = this.current === 'rifle' ? 0.0075 * adsMul : 0.002;
     const dir = ctx.dir.clone();
     dir.x += (Math.random() - 0.5) * 2 * spread;
     dir.y += (Math.random() - 0.5) * 2 * spread;
@@ -356,11 +383,13 @@ export class WeaponSystem {
     if (res.kind === 'bot') {
       const knock = this.current === 'rifle' ? dir.clone().multiplyScalar(2.5) : dir.clone().multiplyScalar(1.2);
       knock.y = 0;
-      ctx.onBotHit(res.targetId, res.headshot, res.point, knock);
+      const damageMul = this.current === 'bow' ? bowDrawMul(this.drawCharge) : 1;
+      ctx.onBotHit(res.targetId, res.headshot, res.point, knock, damageMul);
     } else if (res.kind === 'wall') {
       ctx.onWallHit(res.point);
     }
     ctx.tracer(ctx.muzzleWorld, res.point, this.current === 'rifle' ? '#ffd75e' : '#e8d9b0');
+    if (this.current === 'bow') this.drawCharge = 0; // consumed by this shot
 
     if (this.current === 'rifle' && this.magAmmo.rifle === 0 && this.getReserve() > 0) {
       this.startReload();
@@ -368,8 +397,11 @@ export class WeaponSystem {
     return true;
   }
 
-  update(dt: number, opts: { moving: boolean; speedNorm: number; lookDX: number; lookDY: number }) {
+  update(dt: number, opts: { moving: boolean; speedNorm: number; lookDX: number; lookDY: number; ads?: boolean }) {
     this.cooldown = Math.max(0, this.cooldown - dt);
+    if (this.drawing) this.drawCharge = Math.min(1, this.drawCharge + dt / 0.55);
+    const adsTarget = (opts.ads && this.current !== 'katana') || this.drawing ? 1 : 0;
+    this.adsBlend += (adsTarget - this.adsBlend) * Math.min(1, dt * 11);
     this.recoil = Math.max(0, this.recoil - dt * 6);
     this.flashT = Math.max(0, this.flashT - dt);
 
@@ -396,7 +428,12 @@ export class WeaponSystem {
     this.swayX += (THREE.MathUtils.clamp(-opts.lookDX * 0.0006, -0.05, 0.05) - this.swayX) * k;
     this.swayY += (THREE.MathUtils.clamp(opts.lookDY * 0.0006, -0.05, 0.05) - this.swayY) * k;
 
-    this.rig.position.set(0.27 + bobX + this.swayX, -0.26 + bobY + this.swayY, -0.55 + this.recoil * 0.09);
+    const adsMove = this.adsBlend;
+    this.rig.position.set(
+      (0.27 + bobX + this.swayX) * (1 - adsMove) + 0.0 * adsMove,
+      (-0.26 + bobY + this.swayY) * (1 - adsMove) + -0.185 * adsMove,
+      -0.55 + this.recoil * 0.09,
+    );
 
     // per-weapon animation
     const rifle = this.models.rifle;
@@ -407,7 +444,8 @@ export class WeaponSystem {
       rifle.rotation.x = this.recoil * 0.14 + (this.reloading > 0 ? 0.55 : 0);
       rifle.position.y = this.reloading > 0 ? -0.06 : 0;
     } else if (this.current === 'bow') {
-      bow.rotation.x = this.recoil * 0.06;
+      bow.rotation.x = this.recoil * 0.06 - this.drawCharge * 0.05;
+      bow.position.z = this.drawCharge * 0.05; // string pull toward the archer
     } else if (this.current === 'katana') {
       if (this.swingT > 0) {
         this.swingT += dt;

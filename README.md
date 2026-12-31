@@ -29,6 +29,8 @@ npm test           # headless logic tests (map / combat / waves / economy)
 | Space | jump |
 | 1 / 2 / 3 | bow / rifle / katana |
 | R | reload rifle |
+| Right-click (hold) | rifle ADS zoom · hold to draw bow, release to loose |
+| F | throw bomb (buy at shrine steps, 300 pts) |
 | E / Q / C (at shrine steps) | buy rifle-or-ammo / katana / heal |
 | ` | debug overlay |
 
@@ -43,6 +45,13 @@ Touch: left thumbstick to move, drag right side to look, FIRE/JUMP buttons.
 Kills pay 100 pts, headshot kills 150, wave clear bonus 100 + 50×wave.
 Buy pad is the glowing ring at the shrine steps. Health regenerates after
 4 s out of combat; healing at the pad is faster.
+
+**Phase 2:** from wave 3, some ashigaru march past you to strike the
+**shrine bell** (300 HP) — if it falls, the run ends. New bot kinds:
+fast fragile **runners** (wave 2+) and tank **brutes** (wave 4+, usually
+bell-hunters). Kills sometimes drop health/ammo pickups (brutes always
+drop health). Bombs (F) explode with falloff damage. Bow quick-taps are
+weak — hold right-click to draw for full damage.
 
 ## Layout
 

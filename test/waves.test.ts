@@ -17,12 +17,12 @@ import { check, finish } from './helpers';
 {
   const scene = new THREE.Scene();
   const arena = buildArena(scene);
-  const bot = new Bot(GATES[0], 100, 3.2, 12, 42);
+  const bot = new Bot(GATES[0], 'ashigaru', 100, 3.2, 12, 'player', 42);
   scene.add(bot.group);
   const player = { pos: new THREE.Vector3(GATES[0].insideX, 0, GATES[0].insideZ), alive: true };
   let guard = 0;
   while (bot.state === 'enter' && guard++ < 60 * 20) {
-    bot.update(1 / 60, player, [], arena.boxes, arena.circles, () => {});
+    bot.update(1 / 60, player, [], arena.boxes, arena.circles, () => {}, () => {});
   }
   check('bot enters gate then hunts/attacks', bot.state === 'hunt' || bot.state === 'windup', `state=${bot.state} after ${(guard / 60).toFixed(1)}s`);
   check('bot passed through gate gap (inside walls)', Math.abs(bot.pos.x) < 28 && Math.abs(bot.pos.z) < 28,
@@ -33,14 +33,14 @@ import { check, finish } from './helpers';
 {
   const scene = new THREE.Scene();
   const arena = buildArena(scene);
-  const bot = new Bot(GATES[0], 100, 3.2, 12, 43);
+  const bot = new Bot(GATES[0], 'ashigaru', 100, 3.2, 12, 'player', 43);
   scene.add(bot.group);
   bot.state = 'hunt';
   bot.pos.set(0, 0, 0);
   const player = { pos: new THREE.Vector3(1.2, 0, 0), alive: true };
   let hits = 0;
   for (let i = 0; i < 60 * 6 && hits === 0; i++) {
-    bot.update(1 / 60, player, [], arena.boxes, arena.circles, () => { hits++; });
+    bot.update(1 / 60, player, [], arena.boxes, arena.circles, () => { hits++; }, () => {});
   }
   check('bot spear strike damages player in range', hits >= 1, `hits=${hits}`);
 }
@@ -49,15 +49,15 @@ import { check, finish } from './helpers';
 {
   const scene = new THREE.Scene();
   const arena = buildArena(scene);
-  const a = new Bot(GATES[0], 100, 2.6, 12, 44);
-  const b = new Bot(GATES[1], 100, 2.6, 12, 45);
+  const a = new Bot(GATES[0], 'ashigaru', 100, 2.6, 12, 'player', 44);
+  const b = new Bot(GATES[1], 'ashigaru', 100, 2.6, 12, 'player', 45);
   scene.add(a.group, b.group);
   a.pos.set(-0.5, 0, 0); b.pos.set(0.5, 0, 0);
   a.state = 'hunt'; b.state = 'hunt';
   const player = { pos: new THREE.Vector3(0, 0, 0.4), alive: true }; // between them-ish
   for (let i = 0; i < 60 * 2; i++) {
-    a.update(1 / 60, player, [a, b], arena.boxes, arena.circles, () => {});
-    b.update(1 / 60, player, [a, b], arena.boxes, arena.circles, () => {});
+    a.update(1 / 60, player, [a, b], arena.boxes, arena.circles, () => {}, () => {});
+    b.update(1 / 60, player, [a, b], arena.boxes, arena.circles, () => {}, () => {});
   }
   const d = Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z);
   check('pack separation keeps bots apart', d > 0.55, `dist=${d.toFixed(2)}`);
@@ -76,7 +76,7 @@ import { check, finish } from './helpers';
   const total = waveConfig(1).count;
   let spawned = 0;
   for (let t = 0; t < 120 && clearedWave < 0; t += 1 / 60) {
-    mgr.update(1 / 60, player, arena.boxes, arena.circles, () => {});
+    mgr.update(1 / 60, player, arena.boxes, arena.circles, () => {}, () => {});
     maxAliveSeen = Math.max(maxAliveSeen, mgr.aliveCount);
     for (const b of mgr.bots) {
       if (b.state === 'enter' || b.state === 'hunt') {
@@ -84,7 +84,7 @@ import { check, finish } from './helpers';
         b.damage(99999); // test-harness insta-kill
       }
     }
-    mgr.update(1 / 60, player, arena.boxes, arena.circles, () => {});
+    mgr.update(1 / 60, player, arena.boxes, arena.circles, () => {}, () => {});
   }
   check('wave 1 cleared callback fired', clearedWave === 1);
   check('concurrent alive never exceeded cap', maxAliveSeen <= WAVE.maxAlive, `max=${maxAliveSeen}`);
