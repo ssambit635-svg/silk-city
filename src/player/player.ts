@@ -191,8 +191,8 @@ function beardAlphaTexture() {
   const rnd = makeRng(606);
   g.fillStyle = '#000';
   g.fillRect(0, 0, 128, 128);
-  for (let i = 0; i < 2600; i++) {
-    g.fillStyle = `rgba(255,255,255,${0.35 + rnd() * 0.65})`;
+  for (let i = 0; i < 3800; i++) {
+    g.fillStyle = `rgba(255,255,255,${0.5 + rnd() * 0.5})`;
     g.fillRect(rnd() * 128, rnd() * 128, 1.6, 2.6);
   }
   const tex = new THREE.CanvasTexture(c);
@@ -421,38 +421,40 @@ export class Player {
     const sashTex = clothTexture(909);
     const beardAlpha = beardAlphaTexture();
     const skinMat = new THREE.MeshStandardMaterial({
-      color: '#c48b5f', ...(skinTex ? { map: skinTex } : {}), roughness: 0.55, metalness: 0, envMapIntensity: 0.45,
+      color: '#c48b5f', ...(skinTex ? { map: skinTex, bumpMap: skinTex, bumpScale: 0.25 } : {}), roughness: 0.5, metalness: 0, envMapIntensity: 0.65, side: THREE.DoubleSide,
     });
-    const coatMat = new THREE.MeshStandardMaterial({
-      color: '#2a3450', ...(coatTex ? { map: coatTex } : {}), roughness: 0.92, envMapIntensity: 0.3,
+    const coatMat = new THREE.MeshPhysicalMaterial({
+      color: '#1b2436', ...(coatTex ? { map: coatTex, bumpMap: coatTex, bumpScale: 0.4 } : {}), roughness: 0.88, envMapIntensity: 0.55,
+      sheen: 0.55, sheenRoughness: 0.5, sheenColor: new THREE.Color('#7d8fb5'),
     });
-    const trouserMat = new THREE.MeshStandardMaterial({
-      color: '#20242f', ...(trouserTex ? { map: trouserTex } : {}), roughness: 0.95, envMapIntensity: 0.3,
+    const trouserMat = new THREE.MeshPhysicalMaterial({
+      color: '#15171d', ...(trouserTex ? { map: trouserTex, bumpMap: trouserTex, bumpScale: 0.4 } : {}), roughness: 0.92, envMapIntensity: 0.5,
+      sheen: 0.45, sheenRoughness: 0.55, sheenColor: new THREE.Color('#6d7ea6'), side: THREE.DoubleSide,
     });
     const hairMat = new THREE.MeshStandardMaterial({
-      color: '#241c17', ...(hairTex ? { map: hairTex } : {}), roughness: 0.62, envMapIntensity: 0.5,
+      color: '#241c17', ...(hairTex ? { map: hairTex, bumpMap: hairTex, bumpScale: 0.3 } : {}), roughness: 0.55, envMapIntensity: 0.7,
     });
     const bootsMat = new THREE.MeshStandardMaterial({ color: '#321f14', roughness: 0.8 });
     const solesMat = new THREE.MeshStandardMaterial({ color: '#191512', roughness: 0.95 });
     const leatherMat = new THREE.MeshStandardMaterial({
-      color: '#6b4630', ...(leatherTex ? { map: leatherTex } : {}), roughness: 0.72, envMapIntensity: 0.4,
+      color: '#54382a', ...(leatherTex ? { map: leatherTex, bumpMap: leatherTex, bumpScale: 0.6 } : {}), roughness: 0.68, envMapIntensity: 0.5,
     });
     const lamellarMat = new THREE.MeshStandardMaterial({
-      color: '#454b54', ...(lamellarTex ? { map: lamellarTex } : {}), roughness: 0.48, metalness: 0.55,
-      envMapIntensity: 0.8, side: THREE.DoubleSide,
+      color: '#363c44', ...(lamellarTex ? { map: lamellarTex, bumpMap: lamellarTex, bumpScale: 0.5 } : {}), roughness: 0.42, metalness: 0.65,
+      envMapIntensity: 1.15, side: THREE.DoubleSide,
     });
-    const steelMat = new THREE.MeshStandardMaterial({ color: '#9aa1a8', roughness: 0.32, metalness: 0.85, envMapIntensity: 0.9 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: '#9aa1a8', roughness: 0.3, metalness: 0.85, envMapIntensity: 1.1 });
     const darkSteelMat = new THREE.MeshStandardMaterial({ color: '#4c5258', roughness: 0.45, metalness: 0.7, envMapIntensity: 0.7 });
-    const cordMat = new THREE.MeshStandardMaterial({ color: '#33507f', roughness: 0.85 });
-    const ropeMat = new THREE.MeshStandardMaterial({ color: '#9a7a4e', roughness: 1 });
+    const cordMat = new THREE.MeshStandardMaterial({ color: '#3a5a94', roughness: 0.8 });
+    const ropeMat = new THREE.MeshStandardMaterial({ color: '#ac8a52', roughness: 1 });
     const ropeDarkMat = new THREE.MeshStandardMaterial({ color: '#77603e', roughness: 1 });
     const strawMat = new THREE.MeshStandardMaterial({ color: '#bb9858', roughness: 1 });
-    const sashMat = new THREE.MeshStandardMaterial({ color: '#26314a', ...(sashTex ? { map: sashTex } : {}), roughness: 0.95, side: THREE.DoubleSide });
-    const scabbardMat = new THREE.MeshStandardMaterial({ color: '#2e2320', roughness: 0.45, metalness: 0.15, envMapIntensity: 0.6 });
-    const dustyMat = new THREE.MeshStandardMaterial({ color: '#45423c', ...(trouserTex ? { map: trouserTex } : {}), roughness: 1 });
+    const sashMat = new THREE.MeshPhysicalMaterial({ color: '#161d2c', ...(sashTex ? { map: sashTex, bumpMap: sashTex, bumpScale: 0.35 } : {}), roughness: 0.92, envMapIntensity: 0.5, sheen: 0.4, sheenRoughness: 0.55, sheenColor: new THREE.Color('#6d7ea6'), side: THREE.DoubleSide });
+    const scabbardMat = new THREE.MeshStandardMaterial({ color: '#241a17', roughness: 0.4, metalness: 0.15, envMapIntensity: 0.85 });
+    const dustyMat = new THREE.MeshStandardMaterial({ color: '#57503f', ...(trouserTex ? { map: trouserTex, bumpMap: trouserTex, bumpScale: 0.4 } : {}), roughness: 1, side: THREE.DoubleSide });
     const beardMat = new THREE.MeshStandardMaterial({
       color: '#2a2019', roughness: 1, ...(beardAlpha ? { alphaMap: beardAlpha } : {}),
-      transparent: !!beardAlpha, alphaTest: beardAlpha ? 0.35 : 0,
+      transparent: !!beardAlpha, alphaTest: beardAlpha ? 0.28 : 0,
     });
 
     const { root, bones } = person(
@@ -490,19 +492,19 @@ export class Player {
     // topknot bun leaning back + tie + hairpin
     {
       const knot = new THREE.Group();
-      knot.position.set(0, 0.195, -0.038);
+      knot.position.set(0, 0.205, -0.04);
       knot.rotation.x = -0.55;
       head.add(knot);
-      addMesh(knot, new THREE.SphereGeometry(0.032, 10, 8), hairMat, [0, 0, 0], undefined, [1, 0.82, 1.25]);
-      addMesh(knot, new THREE.SphereGeometry(0.021, 8, 6), hairMat, [0, 0.018, -0.02], undefined, [1, 0.9, 1.1]);
-      addMesh(knot, new THREE.TorusGeometry(0.027, 0.0075, 6, 12), cordMat, [0, -0.006, 0.004], [Math.PI / 2 - 0.4, 0, 0]);
-      const pin = addMesh(knot, new THREE.CylinderGeometry(0.0035, 0.0035, 0.12, 6), steelMat, [0, 0.012, -0.012], [0.5, 0, Math.PI / 2 - 0.25]);
+      addMesh(knot, new THREE.SphereGeometry(0.04, 9, 7), hairMat, [0, 0, 0], undefined, [1, 0.85, 1.3]);
+      addMesh(knot, new THREE.SphereGeometry(0.026, 8, 6), hairMat, [0, 0.022, -0.024], undefined, [1, 0.9, 1.1]);
+      addMesh(knot, new THREE.TorusGeometry(0.034, 0.0085, 6, 12), cordMat, [0, -0.006, 0.004], [Math.PI / 2 - 0.4, 0, 0]);
+      const pin = addMesh(knot, new THREE.CylinderGeometry(0.0035, 0.0035, 0.11, 6), steelMat, [0, 0.012, -0.012], [0.5, 0, Math.PI / 2 - 0.25]);
       pin.castShadow = false;
     }
     // loose temple strands
     for (const s of [1, -1] as const) {
-      limbMesh(head, V3(s * 0.066, 0.075, 0.042), V3(s * 0.08, -0.01, 0.03), 0.0075, 0.002, hairMat, { seg: 6 });
-      limbMesh(head, V3(s * 0.058, 0.09, 0.052), V3(s * 0.07, 0.025, 0.05), 0.006, 0.0018, hairMat, { seg: 6 });
+      limbMesh(head, V3(s * 0.066, 0.075, 0.042), V3(s * 0.08, 0.02, 0.032), 0.007, 0.002, hairMat, { seg: 6 });
+      limbMesh(head, V3(s * 0.058, 0.09, 0.052), V3(s * 0.072, 0.015, 0.048), 0.0075, 0.002, hairMat, { seg: 6 });
     }
     // stubble beard: patchy shell over jaw + moustache wisps
     {
@@ -516,9 +518,9 @@ export class Player {
     // stern brows (inner ends lowered) + straight mouth line
     const browMat = new THREE.MeshStandardMaterial({ color: '#1d1611', roughness: 0.9 });
     for (const s of [1, -1] as const) {
-      const brow = addMesh(head, new THREE.BoxGeometry(0.034, 0.0075, 0.007), browMat, [s * 0.032, 0.111, 0.082], [0.15, s * -0.25, s * -0.38]);
+      const brow = addMesh(head, new THREE.BoxGeometry(0.044, 0.011, 0.008), browMat, [s * 0.033, 0.107, 0.088], [0.15, s * -0.25, s * -0.45]);
       brow.castShadow = false;
-      const mouth = addMesh(head, new THREE.BoxGeometry(0.027, 0.0035, 0.004), browMat, [0, 0.024, 0.078], [0.35, 0, 0]);
+      const mouth = addMesh(head, new THREE.BoxGeometry(0.032, 0.0045, 0.004), browMat, [0, 0.024, 0.078], [0.35, 0, 0]);
       mouth.castShadow = false;
     }
     // eyes: white + iris/pupil groups (blink scales the group on Y)
@@ -530,16 +532,16 @@ export class Player {
       const g = new THREE.Group();
       g.position.set(s * 0.031, 0.086, 0.09);
       head.add(g);
-      const white = new THREE.Mesh(new THREE.SphereGeometry(0.0115, 10, 7), eyeWhiteMat);
-      white.scale.set(1.18, 0.74, 0.42);
+      const white = new THREE.Mesh(new THREE.SphereGeometry(0.013, 10, 7), eyeWhiteMat);
+      white.scale.set(1.2, 0.68, 0.45);
       g.add(white);
       const iris = new THREE.Group();
       iris.position.set(0, 0, 0.0042);
       g.add(iris);
-      const irisM = new THREE.Mesh(new THREE.SphereGeometry(0.0062, 8, 6), irisMat);
+      const irisM = new THREE.Mesh(new THREE.SphereGeometry(0.0082, 8, 6), irisMat);
       irisM.scale.set(1, 1, 0.45);
       iris.add(irisM);
-      const pupilM = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 7, 5), pupilMat);
+      const pupilM = new THREE.Mesh(new THREE.SphereGeometry(0.0038, 7, 5), pupilMat);
       pupilM.scale.set(1, 1, 0.4);
       pupilM.position.z = 0.0032;
       iris.add(pupilM);
@@ -549,28 +551,30 @@ export class Player {
     /* ---- chest: cuirass (open front), baldric strap, back katana ---- */
     const chest = bones.chest;
     {
-      const plateGeo = new THREE.CylinderGeometry(0.198, 0.212, 0.35, 20, 1, true, 0.78, Math.PI * 2 - 1.56);
+      const plateGeo = new THREE.CylinderGeometry(0.205, 0.22, 0.37, 20, 1, true, 0.62, Math.PI * 2 - 1.24);
       const plate = addMesh(chest, plateGeo, lamellarMat, [0, -0.015, -0.004], undefined, [1, 1, 0.76]);
       plate.receiveShadow = true;
       // diagonal chest strap (the wrap's edge / baldric)
-      addMesh(chest, new THREE.BoxGeometry(0.085, 0.44, 0.02), leatherMat, [0.045, -0.02, 0.128], [0.1, 0, 0.62]);
+      addMesh(chest, new THREE.BoxGeometry(0.085, 0.44, 0.02), leatherMat, [0.045, -0.02, 0.155], [0.1, 0, 0.62]);
       // shoulder straps over the plate
       for (const s of [1, -1] as const) {
         addMesh(chest, new THREE.BoxGeometry(0.055, 0.2, 0.016), leatherMat, [s * 0.115, 0.13, 0.055], [0.5, 0, s * -0.35]);
       }
     }
+    // bare muscular chest over the coat front (sheet: wrap open at chest)
+    addMesh(chest, new THREE.SphereGeometry(1, 14, 10), skinMat, [0, 0.06, 0.105], [-0.1, 0, 0], [0.175, 0.12, 0.045]);
     const backSword = new THREE.Group();
-    backSword.position.set(0, -0.02, -0.185);
+    backSword.position.set(0.02, -0.14, -0.19);
     // handle up-left across the back, tip down to the opposite hip
-    backSword.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0.66, 0.55, -0.18).normalize());
+    backSword.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-0.72, 0.58, -0.14).normalize());
     chest.add(backSword);
     {
-      const scab = addMesh(backSword, new THREE.CylinderGeometry(0.02, 0.014, 0.82, 10), scabbardMat, [0, -0.16, 0]);
+      const scab = addMesh(backSword, new THREE.CylinderGeometry(0.022, 0.015, 0.85, 10), scabbardMat, [0, -0.12, 0]);
       scab.scale.z = 0.55;
-      addMesh(backSword, new THREE.CylinderGeometry(0.047, 0.047, 0.013, 14), steelMat, [0, 0.27, 0], [Math.PI / 2, 0, 0]);
-      addMesh(backSword, new THREE.CylinderGeometry(0.016, 0.017, 0.17, 10), cordMat, [0, 0.37, 0]);
-      addMesh(backSword, new THREE.SphereGeometry(0.021, 8, 6), steelMat, [0, 0.47, 0]);
-      addMesh(backSword, new THREE.CylinderGeometry(0.004, 0.015, 0.07, 8), steelMat, [0, -0.6, 0]);
+      addMesh(backSword, new THREE.CylinderGeometry(0.047, 0.047, 0.013, 14), steelMat, [0, 0.315, 0], [Math.PI / 2, 0, 0]);
+      addMesh(backSword, new THREE.CylinderGeometry(0.016, 0.017, 0.16, 10), leatherMat, [0, 0.40, 0]);
+      addMesh(backSword, new THREE.SphereGeometry(0.021, 8, 6), steelMat, [0, 0.49, 0]);
+      addMesh(backSword, new THREE.CylinderGeometry(0.004, 0.016, 0.07, 8), steelMat, [0, -0.575, 0]);
     }
     sways.push({ obj: backSword, base: backSword.rotation.clone(), ampX: 0.035, ampZ: 0.045, freq: 2.0, phase: 1.3 });
 
@@ -581,21 +585,24 @@ export class Player {
       const fore = bones['fore' + k];
       // shoulder guard: 3 stepped lamellar tiers wrapping the outer shoulder
       const centre = (s * Math.PI) / 2;
-      const tiers: [number, number][] = [[0.102, -0.03], [0.117, -0.092], [0.132, -0.154]];
+      const tiers: [number, number][] = [[0.114, -0.03], [0.129, -0.095], [0.144, -0.16]];
       for (const [r, y] of tiers) {
-        const tierGeo = new THREE.CylinderGeometry(r, r + 0.009, 0.054, 14, 1, true, centre - 1.05, 2.1);
+        const tierGeo = new THREE.CylinderGeometry(r, r + 0.009, 0.06, 14, 1, true, centre - 1.05, 2.1);
         addMesh(arm, tierGeo, lamellarMat, [s * 0.006, y, -0.002]);
       }
-      addMesh(arm, new THREE.SphereGeometry(1, 11, 6), lamellarMat, [s * 0.018, 0.012, -0.002], undefined, [0.105, 0.042, 0.105]);
-      // forearm guard (over the sleeve) + blue cord bands
-      const fa = V3(s * 0.02, -0.065, 0.004);
-      const fb = V3(s * 0.043, -0.205, 0.026);
-      limbMesh(fore, fa, fb, 0.066, 0.054, lamellarMat, { open: true, seg: 14 });
-      for (const t of [0.22, 0.82]) {
+      addMesh(arm, new THREE.SphereGeometry(1, 11, 6), lamellarMat, [s * 0.018, 0.012, -0.002], undefined, [0.118, 0.046, 0.118]);
+      // bare muscular upper arm + forearm bridge (short-sleeve read)
+      limbMesh(arm, V3(s * 0.01, -0.025, 0.001), V3(s * 0.048, -0.175, -0.002), 0.082, 0.062, skinMat, { open: true, seg: 12 });
+      limbMesh(fore, V3(s * 0.004, -0.005, 0), V3(s * 0.014, -0.04, 0.002), 0.062, 0.069, skinMat, { open: true, seg: 12 });
+      // forearm guard wrist-to-elbow + blue cord bands
+      const fa = V3(s * 0.012, -0.03, 0.002);
+      const fb = V3(s * 0.047, -0.225, 0.028);
+      limbMesh(fore, fa, fb, 0.07, 0.055, lamellarMat, { open: true, seg: 14 });
+      for (const t of [0.16, 0.86]) {
         const a = fa.clone().lerp(fb, t - 0.07);
         const b = fa.clone().lerp(fb, t + 0.07);
-        const rA = lerp(0.066, 0.054, t - 0.07) + 0.004;
-        const rB = lerp(0.066, 0.054, t + 0.07) + 0.004;
+        const rA = lerp(0.07, 0.055, t - 0.07) + 0.004;
+        const rB = lerp(0.07, 0.055, t + 0.07) + 0.004;
         limbMesh(fore, a, b, rA, rB, cordMat, { open: true, seg: 14 });
       }
     }
@@ -607,40 +614,44 @@ export class Player {
       addMesh(hips, sashGeo, sashMat, [0, 0.002, 0], undefined, [1.08, 1, 0.82]);
       addMesh(hips, new THREE.TorusGeometry(0.19, 0.023, 7, 20), ropeMat, [0, 0.048, 0], [Math.PI / 2, 0, 0], [1.12, 0.86, 1]);
       addMesh(hips, new THREE.TorusGeometry(0.196, 0.013, 6, 20), ropeDarkMat, [0, 0.012, 0], [Math.PI / 2, 0, 0], [1.12, 0.86, 1]);
-      addMesh(hips, new THREE.SphereGeometry(1, 10, 7), ropeMat, [0, 0.032, 0.168], undefined, [0.052, 0.036, 0.03]);
+      addMesh(hips, new THREE.SphereGeometry(1, 10, 7), ropeMat, [0, 0.032, 0.168], undefined, [0.058, 0.04, 0.034]);
+      // lamellar hip flaps below the belt (sheet front skirt armour)
+      for (const s of [1, -1] as const) {
+        addMesh(hips, new THREE.BoxGeometry(0.17, 0.21, 0.018), lamellarMat, [s * 0.14, -0.14, 0.085], [0.1, s * 0.35, s * -0.08]);
+      }
       // belt ends: 3 chained segments per side, spring-lagged in update()
       for (const s of [1, -1] as const) {
         const j1 = new THREE.Group();
         j1.position.set(s * 0.042, 0.018, 0.172);
         j1.rotation.z = s * 0.1;
         hips.add(j1);
-        addMesh(j1, new THREE.BoxGeometry(0.03, 0.115, 0.009), ropeMat, [0, -0.055, 0.004]);
+        addMesh(j1, new THREE.BoxGeometry(0.027, 0.135, 0.009), ropeMat, [0, -0.064, 0.004]);
         const j2 = new THREE.Group();
-        j2.position.set(0, -0.11, 0);
+        j2.position.set(0, -0.128, 0);
         j2.rotation.z = s * 0.14;
         j1.add(j2);
-        addMesh(j2, new THREE.BoxGeometry(0.027, 0.105, 0.008), ropeMat, [0, -0.05, 0.004]);
+        addMesh(j2, new THREE.BoxGeometry(0.025, 0.12, 0.008), ropeMat, [0, -0.057, 0.004]);
         const j3 = new THREE.Group();
-        j3.position.set(0, -0.1, 0);
+        j3.position.set(0, -0.117, 0);
         j3.rotation.z = s * 0.1;
         j2.add(j3);
-        addMesh(j3, new THREE.BoxGeometry(0.024, 0.09, 0.007), ropeDarkMat, [0, -0.042, 0.003]);
-        addMesh(j3, new THREE.ConeGeometry(0.016, 0.045, 8), ropeDarkMat, [0, -0.105, 0.003], [Math.PI, 0, 0]);
+        addMesh(j3, new THREE.BoxGeometry(0.022, 0.1, 0.007), ropeDarkMat, [0, -0.047, 0.003]);
+        addMesh(j3, new THREE.ConeGeometry(0.016, 0.045, 8), ropeDarkMat, [0, -0.118, 0.003], [Math.PI, 0, 0]);
         beltEnds.push({ j1, j2, j3, side: s });
       }
     }
     // short sword (wakizashi) thrust through the belt at the left hip
     const shortSword = new THREE.Group();
-    shortSword.position.set(0.19, 0.01, 0.03);
+    shortSword.position.set(0.20, 0.02, 0.05);
     // grip forward at the left hand, scabbard trailing back along the hip
     shortSword.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0.22, 0.3, 0.93).normalize());
     hips.add(shortSword);
     {
-      const scab = addMesh(shortSword, new THREE.CylinderGeometry(0.017, 0.012, 0.4, 9), scabbardMat, [0, -0.08, 0]);
+      const scab = addMesh(shortSword, new THREE.CylinderGeometry(0.018, 0.013, 0.42, 9), scabbardMat, [0, -0.1, 0]);
       scab.scale.z = 0.55;
-      addMesh(shortSword, new THREE.CylinderGeometry(0.04, 0.04, 0.011, 12), steelMat, [0, 0.14, 0], [Math.PI / 2, 0, 0]);
-      addMesh(shortSword, new THREE.CylinderGeometry(0.014, 0.015, 0.115, 9), cordMat, [0, 0.205, 0]);
-      addMesh(shortSword, new THREE.SphereGeometry(0.018, 8, 6), steelMat, [0, 0.27, 0]);
+      addMesh(shortSword, new THREE.CylinderGeometry(0.04, 0.04, 0.011, 12), steelMat, [0, 0.16, 0], [Math.PI / 2, 0, 0]);
+      addMesh(shortSword, new THREE.CylinderGeometry(0.014, 0.015, 0.115, 9), leatherMat, [0, 0.225, 0]);
+      addMesh(shortSword, new THREE.SphereGeometry(0.018, 8, 6), steelMat, [0, 0.29, 0]);
     }
     sways.push({ obj: shortSword, base: shortSword.rotation.clone(), ampX: 0.03, ampZ: 0.04, freq: 2.3, phase: 2.6 });
 
@@ -651,16 +662,20 @@ export class Player {
       const leg = bones['leg' + k];
       const shin = bones['shin' + k];
       const foot = bones['foot' + k];
+      // wide gathered thigh volume tapering to the knee (hakama-like)
+      limbMesh(leg, V3(0, -0.03, 0), V3(s * 0.006, -0.24, 0.006), 0.132, 0.114, trouserMat, { open: true, seg: 12 });
+      limbMesh(leg, V3(s * 0.006, -0.24, 0.006), V3(s * 0.009, -0.4, 0.009), 0.114, 0.084, trouserMat, { open: true, seg: 12 });
+      limbMesh(leg, V3(s * 0.009, -0.395, 0.009), V3(s * 0.01, -0.44, 0.01), 0.088, 0.08, dustyMat, { open: true, seg: 12 });
       // knee guard shell on the front of the shin joint
-      addMesh(shin, new THREE.SphereGeometry(0.064, 10, 7), lamellarMat, [s * 0.004, 0.012, 0.042], [0.25, 0, 0], [1, 0.82, 0.62]);
+      addMesh(shin, new THREE.SphereGeometry(0.07, 10, 7), lamellarMat, [s * 0.004, 0.012, 0.045], [0.25, 0, 0], [1.05, 0.85, 0.66]);
       // shin guard + cord bands
-      const ga = V3(s * 0.002, -0.07, 0.03);
-      const gb = V3(s * 0.004, -0.335, 0.008);
-      limbMesh(shin, ga, gb, 0.076, 0.06, lamellarMat, { open: true, seg: 14 });
+      const ga = V3(s * 0.002, -0.05, 0.033);
+      const gb = V3(s * 0.004, -0.35, 0.008);
+      limbMesh(shin, ga, gb, 0.082, 0.064, lamellarMat, { open: true, seg: 14 });
       for (const t of [0.16, 0.86]) {
         const a = ga.clone().lerp(gb, t - 0.06);
         const b = ga.clone().lerp(gb, t + 0.06);
-        limbMesh(shin, a, b, lerp(0.076, 0.06, t - 0.06) + 0.004, lerp(0.076, 0.06, t + 0.06) + 0.004, cordMat, { open: true, seg: 14 });
+        limbMesh(shin, a, b, lerp(0.082, 0.064, t - 0.06) + 0.004, lerp(0.082, 0.064, t + 0.06) + 0.004, cordMat, { open: true, seg: 14 });
       }
       // gathered dusty trouser hem (lags with motion via sways)
       const hem = new THREE.Group();
@@ -715,6 +730,10 @@ export class Player {
         o.receiveShadow = true;
       }
     });
+    // Phase 1.18 proportion fix: broaden shoulders/body ~16% (sheet jacked
+    // build) while keeping height at 1.8 m. IK solves in model space, so
+    // world-locked foot plants are unaffected by the root scale.
+    root.scale.set(1.16, 1, 1.08);
     return {
       root, bones, feet, eyes, beltEnds, sways,
       legLen1: bones.shinL.position.length(),

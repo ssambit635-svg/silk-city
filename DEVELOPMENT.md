@@ -658,6 +658,45 @@ riding leg/shin angles correct, dismount returns to idle. Existing world
 harness still 28/28; `tsc` clean, build passes. Front/side/back screenshot
 comparison against the sheet is the remaining check (needs a browser).
 
+## Phase 1.18 — samurai fix pass: proportions, colours, armour emphasis
+
+Fix pass only — controls/camera/HUD/world/rules untouched. Method: the
+model was software-rendered (skinned geometry projected headlessly) next
+to the four sheet views; every visible mismatch from that composite was
+fixed and re-rendered:
+
+- **Proportions**: root widened 16% x / 8% z (height stays 1.8 m) plus a
+  bare-chest panel over the coat front, bare upper-arm shells (short-
+  sleeve read) and wide gathered thigh shells tapering to the knee —
+  the jacked sheet build instead of the slim sculpt.
+- **Colours/materials**: coat navy-black `#1b2436`, trousers near-black,
+  sash deep navy; cloth/leather/lamellar/skin/hair all gained bump maps
+  from their canvas textures; coat/trousers/sash are now physical
+  materials with sheen so dark cloth keeps a bright fabric edge against
+  dark/misty backgrounds instead of flat grey; lamellar metalness and
+  env intensity raised for worn edge highlights.
+- **Armour**: shoulder tiers enlarged (3 stepped lamellar plates + cap),
+  forearm guards extended elbow-to-wrist, chest plate widened with more
+  wrap coverage, knee/shin guards enlarged, blue cord bands kept visible
+  (slightly desaturated), lamellar hip flaps added below the belt.
+- **Belt/swords/hair/face**: belt ends lengthened (~0.36 m of chained
+  segments) and narrowed; knot enlarged. Back katana re-angled to the
+  sheet rear view (handle at the right shoulder, tip past the left hip),
+  grips changed from bright blue cord to dark leather. Topknot enlarged
+  (bun + tie + pin, visible front/side/back) with shorter temple strands.
+  Eyes enlarged with narrower white (stern), brows thicker and lower,
+  beard alpha denser, mouth wider.
+- **Tests** (headless simulation, 24 checks, all pass): 13,582 tris
+  (<15k), planted-foot drift walk 0.06 cm / sprint 0.13 cm / slope
+  0.20 cm (all <1 cm; tiny non-zero from the root scale in the reach
+  assist), blink/gaze/ride/jump behaviour unchanged, world harness
+  28/28, `tsc` clean, build passes.
+
+Known remaining differences vs the painted sheet (accepted): face is
+stylised low-poly at game distance; the back is covered by coat + chest
+plate (sheet shows a bare back — the armour requirement wins); the chest
+panel edge is visible where skin meets wrap cloth.
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water
