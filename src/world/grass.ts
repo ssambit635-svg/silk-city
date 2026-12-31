@@ -26,12 +26,13 @@ import { presetOf, type QualityPreset } from '../core/quality';
  * ground, richer green on wet).
  */
 
+const BLADES = () => Math.round(CONFIG.grass.bladesPerTuft);
 const HEIGHT_MIN = () => CONFIG.veg.grassHeightMin;
 const HEIGHT_MAX = () => CONFIG.veg.grassHeightMax;
 
 /* ---------------- tuft geometry ---------------- */
 
-export function tuftGeometry(bladesN: number = CONFIG.grass.bladesPerTuft): THREE.BufferGeometry {
+export function tuftGeometry(): THREE.BufferGeometry {
   const rnd = mulberry32(20240);
   const positions: number[] = [];
   const normals: number[] = [];
@@ -48,7 +49,7 @@ export function tuftGeometry(bladesN: number = CONFIG.grass.bladesPerTuft): THRE
     colors.push(c.r, c.g, c.b);
   };
 
-  for (let b = 0; b < bladesN; b++) {
+  for (let b = 0; b < BLADES(); b++) {
     const a0 = rnd() * Math.PI * 2;
     const r0 = rnd() * 0.17;
     const bx = Math.cos(a0) * r0;
@@ -294,10 +295,7 @@ function patchWind(mat: THREE.MeshStandardMaterial) {
           gwp = instanceMatrix * gwp;
         #endif
         gwp = modelMatrix * gwp;
-        float camDist = distance(cameraPosition, gwp.xyz);
-        // Far fade (preset distance) × near fade: grass within ~1.5 m of the
-        // CAMERA dissolves away so it never blocks the player view.
-        vGrassFade = (1.0 - smoothstep(uFadeNear, uFadeFar, camDist)) * smoothstep(0.25, 1.5, camDist);
+        vGrassFade = 1.0 - smoothstep(uFadeNear, uFadeFar, distance(cameraPosition, gwp.xyz));
       }`,
     );
     shader.fragmentShader = ('varying float vGrassFade;\n' + shader.fragmentShader).replace(
@@ -451,14 +449,7 @@ class Pool {
     return this.activeCount;
   }
 
-  setGeometry(geo: THREE.BufferGeometry) {
-    this.mesh.geometry = geo;
-  }
-
-  /**
-   * Preset switch: resize the active window and re-farm it around the focus
-   * at the new sample radius (one-off cost on the P-key press, not per frame).
-   */
+  /** Preset switch: resize the active window, re-farmed at the new draw radius. */
   setPresetCount(n: number, focusX: number, focusZ: number, rnd: () => number, sampleRadius: number) {
     this.sampleR = Math.max(6, sampleRadius);
     this.centerX = focusX;
@@ -481,6 +472,7 @@ export interface GrassField {
   update(dt: number, focus: THREE.Vector3): void;
   mesh: THREE.InstancedMesh;
   tuftCount: number;
+  /** Density/distance only — tuft shape is identical on every preset. */
   setPreset(p: QualityPreset, focus: THREE.Vector3): void;
 }
 
@@ -495,18 +487,9 @@ export function buildGrass(
   const wetTint = new THREE.Color(0.8, 1.0, 0.72);
   const rnd = mulberry32(CONFIG.world.seed * 97 + 13);
   const preset = presetOf();
-  const geoCache = new Map<number, THREE.BufferGeometry>();
-  const tuftGeoFor = (blades: number) => {
-    let g = geoCache.get(blades);
-    if (!g) {
-      g = tuftGeometry(blades);
-      geoCache.set(blades, g);
-    }
-    return g;
-  };
   setGrassFade(preset.grassFadeNear, preset.grassFadeFar);
   const pool = new Pool(
-    tuftGeoFor(preset.grassBlades),
+    tuftGeometry(),
     windMaterial(),
     CONFIG.quality.high.grassTufts,
     preset.grassTufts,
@@ -530,7 +513,6 @@ export function buildGrass(
       return pool.getActiveCount();
     },
     setPreset(p: QualityPreset, focus: THREE.Vector3) {
-      pool.setGeometry(tuftGeoFor(p.grassBlades));
       pool.setPresetCount(p.grassTufts, focus.x, focus.z, moveRnd, p.grassFadeFar - 4);
       setGrassFade(p.grassFadeNear, p.grassFadeFar);
     },

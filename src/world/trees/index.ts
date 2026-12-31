@@ -303,79 +303,12 @@ function needleTexture(): THREE.Texture | null {
   return tex;
 }
 
-function blossomSilhouetteTexture(): THREE.Texture | null {
-  if (typeof document === 'undefined') return null;
-  const cnv = document.createElement('canvas');
-  cnv.width = cnv.height = 256;
-  const ctx = cnv.getContext('2d')!;
-  const rnd = mulberry32(90210);
-  const cols = ['#ffffff', '#fdf3f6', '#f6e3ea', '#f2c6d6', '#eac2d4'];
-  for (let i = 0; i < 340; i++) {
-    const r = 118 * Math.pow(rnd(), 0.55);
-    const a = rnd() * Math.PI * 2;
-    const x = 128 + Math.cos(a) * r;
-    const y = 124 + Math.sin(a) * r * 0.78;
-    if (rnd() > 1.25 - (r / 118) * 1.1) continue; // sparse rim
-    const cr = 5 + rnd() * 11;
-    const fade = clamp01(1.15 - (r / 118) * 0.9);
-    ctx.fillStyle = cols[Math.floor(rnd() * cols.length)];
-    ctx.globalAlpha = 0.5 * fade;
-    ctx.beginPath();
-    ctx.arc(x, y, cr * 1.45, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 0.85 * fade;
-    ctx.beginPath();
-    ctx.arc(x, y, cr, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  const tex = new THREE.CanvasTexture(cnv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function pineSilhouetteTexture(): THREE.Texture | null {
-  if (typeof document === 'undefined') return null;
-  const cnv = document.createElement('canvas');
-  cnv.width = cnv.height = 256;
-  const ctx = cnv.getContext('2d')!;
-  const rnd = mulberry32(615);
-  const tiers = 9;
-  for (let t = 0; t < tiers; t++) {
-    const yTop = 16 + t * 25;
-    const halfW = 118 - t * 10.5;
-    const cx = 128 + (rnd() - 0.5) * 8;
-    ctx.fillStyle = t % 2 ? '#263d2d' : '#2e4a36';
-    ctx.beginPath();
-    ctx.moveTo(cx - halfW * 0.24, yTop);
-    ctx.lineTo(cx + halfW * 0.24, yTop);
-    const steps = 16;
-    for (let sIdx = 0; sIdx <= steps; sIdx++) {
-      const fx = cx + halfW * 0.24 + ((halfW * 0.76) / steps) * sIdx;
-      const fy = yTop + 17 + (1 - sIdx / steps) * 6 + rnd() * 9;
-      ctx.lineTo(fx, fy);
-    }
-    for (let sIdx = steps; sIdx >= 0; sIdx--) {
-      const fx = cx - halfW * 0.24 - ((halfW * 0.76) / steps) * sIdx;
-      const fy = yTop + 17 + (1 - sIdx / steps) * 6 + rnd() * 9;
-      ctx.lineTo(fx, fy);
-    }
-    ctx.closePath();
-    ctx.fill();
-  }
-  const tex = new THREE.CanvasTexture(cnv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 /* ---------------- materials + wind ---------------- */
 
 let barkMat: THREE.Material | null = null;
 let blossomCardMat: THREE.MeshStandardMaterial | null = null;
 let needleCardMat: THREE.MeshStandardMaterial | null = null;
 let puffMat: THREE.MeshStandardMaterial | null = null;
-let blossomBillboardMat: THREE.MeshStandardMaterial | null = null;
-let pineBillboardMat: THREE.MeshStandardMaterial | null = null;
 const windMats: THREE.MeshStandardMaterial[] = [];
 
 function patchWind(mat: THREE.MeshStandardMaterial, strength: number, key: string, mode: 'up' | 'hang') {
@@ -435,8 +368,6 @@ function ensureMats() {
     : new THREE.MeshStandardMaterial({ color: '#5d4230', roughness: 1 });
   blossomCardMat = cardMaterial(hasDoc ? blossomTexture() : null, 0.38, 0.07, 'blossom', 'up');
   needleCardMat = cardMaterial(hasDoc ? needleTexture() : null, 0.3, 0.045, 'needle', 'up');
-  blossomBillboardMat = cardMaterial(hasDoc ? blossomSilhouetteTexture() : null, 0.5, 0.05, 'bb-blossom', 'up');
-  pineBillboardMat = cardMaterial(hasDoc ? pineSilhouetteTexture() : null, 0.5, 0.04, 'bb-pine', 'up');
   puffMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, envMapIntensity: 0.3 });
   patchWind(puffMat, 0.04, 'puff', 'up');
   puffBase();
@@ -630,48 +561,6 @@ export function buildPineTree(seed: number, lod: TreeLod): TreeBuild {
     }
   }
   return { geometry: mergeParts([trunk, cards]), materials: [barkMat!, needleCardMat!] };
-}
-
-/** LOW-preset distant trees: simple crossed silhouette billboards. */
-export function buildBlossomBillboard(seed: number): TreeBuild {
-  ensureMats();
-  const rnd = mulberry32(seed * 31 + 7);
-  const trunk = new Builder();
-  const fol = new Builder();
-  const lean = (rnd() - 0.5) * 0.5;
-  const trunkTop = V(lean * 0.5, 3.3, (rnd() - 0.5) * 0.4);
-  trunk.tube([V(0, -0.3, 0), V(lean * 0.25, 1.6, 0), trunkTop], [0.38, 0.28, 0.19], 7);
-  const ends: BranchEnd[] = [];
-  for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * Math.PI * 2 + rnd() * 0.9;
-    const dir = V(Math.cos(a) * 0.55, 0.9 + rnd() * 0.3, Math.sin(a) * 0.55).normalize();
-    grow(trunk, trunkTop.clone(), dir, 2.2 + rnd() * 0.5, 0.12, 0, 1, rnd, ends, 0.6);
-  }
-  const centre = V(trunkTop.x, trunkTop.y + 2.5, trunkTop.z);
-  const white = new THREE.Color('#ffffff');
-  cardQuad(fol, centre, 7.4, 4.8, 0.4, 0, white);
-  cardQuad(fol, centre, 7.4, 4.8, Math.PI / 2 + 0.4, 0, white);
-  return { geometry: mergeParts([trunk, fol]), materials: [barkMat!, blossomBillboardMat!] };
-}
-
-export function buildPineBillboard(seed: number): TreeBuild {
-  ensureMats();
-  const rnd = mulberry32(seed * 31 + 11);
-  const trunk = new Builder();
-  const fol = new Builder();
-  const leanX = (rnd() - 0.5) * 0.5;
-  const leanZ = (rnd() - 0.5) * 0.5;
-  const H = 10.5;
-  trunk.tube(
-    [V(0, -0.3, 0), V(leanX * 0.3, H * 0.35, leanZ * 0.3), V(leanX * 0.7, H * 0.7, leanZ * 0.7), V(leanX, H, leanZ)],
-    [0.22, 0.16, 0.09, 0.02],
-    6,
-  );
-  const centre = V(leanX * 0.55, 5.4, leanZ * 0.55);
-  const white = new THREE.Color('#ffffff');
-  cardQuad(fol, centre, 5.4, 9.4, 0.35, 0, white);
-  cardQuad(fol, centre, 5.4, 9.4, Math.PI / 2 + 0.35, 0, white);
-  return { geometry: mergeParts([trunk, fol]), materials: [barkMat!, pineBillboardMat!] };
 }
 
 /** Alpha-tested shadow depth material for a card build (cached per build). */

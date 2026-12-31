@@ -566,6 +566,50 @@ quality) and petals. The GoT art-direction notes (layered foliage,
 palette, ground patch mix, ridge layers, ambient birds/dust) are a
 separate future art pass; this step changed no look values.
 
+## Phase 1.16 — visual regression undone; presets restricted to count/distance/shadow/PR
+
+Phase 1.15's preset application changed the approved look on the user's
+machine: GPU auto-detect picked LOW (Intel string), which silently meant
+central LOD bands of 40/70 m (bare-branch trees near spawn), billboard
+far trees (flat cut-outs at mid-distance), and 7-blade/2,400-tuft/30 m
+grass (short, sparse, shore/water edge exposed as a glossy puddle).
+Tree/grass/ground *generator code* from 1.14 was fine — the preset
+wiring was the regression. (Verified: terrain/ground files were
+byte-identical between fd62341 and 0c17667.)
+
+**Saved reference**: the last approved commit is `fd62341` (Phase 1.14),
+permanently in PR #2's history. This Arena session cannot create/push
+other branches, so no `good-visuals-v1` branch was made from here —
+branch from fd62341 on GitHub if a separate visual baseline is wanted.
+
+Restore + rule enforcement:
+- `trees/index.ts`, `grass.ts`, `props.ts`, `chunks.ts`, `post.ts`
+  restored wholesale from fd62341 (billboard builders, blade-count
+  swaps, petals system and the foreground camera fade from 1.15 are
+  gone; `src/world/petals.ts` deleted).
+- New preset rule: a preset may change **only** instance count, draw
+  distance, shadow size, and pixel ratio. Tree LOD bands are fixed at
+  the approved values on every preset (chunks 60/150 m, central
+  300/620 m) — near trees always carry the full crown, and there is no
+  billboard LOD anywhere. Grass tuft geometry is identical on all
+  presets (11 blades, 0.85–1.65 m); presets change only the active
+  tuft count and the fade radii. Look steps/bloom stay at the approved
+  CONFIG.look values (12 steps, full bloom) on every preset.
+- Kept from 1.15: preset table + auto-detect (Intel→low etc.), P-key
+  live switch, sky shadow-size lever, chunk stride (density only),
+  debug overlay preset/fps/ms display. FPS/instance numbers from 1.15
+  remain recorded above and still hold (low total 5,864 instances,
+  high 26,748 — re-measured identical after the restore, since the
+  surviving levers are the same count/distance ones). No further
+  optimisation this step, per instruction.
+
+Verified headless (28/28): blossom/pine geometry identical to 1.14
+(full 22,125 verts), tuft 198 verts maxY 1.37 m on every preset, grass
+count follows preset (2,400 low ↔ 16,000 high), chunk instances
+9,415 high → 3,264 low via stride only, central tree meshes 10.
+`tsc` clean, build passes. Screenshot confirmation from the user's
+same position is the remaining Done-check (browser-only).
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water

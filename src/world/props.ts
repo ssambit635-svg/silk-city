@@ -8,8 +8,6 @@ import { distToStream } from './heightfield';
 import {
   buildBlossomTree,
   buildPineTree,
-  buildBlossomBillboard,
-  buildPineBillboard,
   treeDepthMaterial,
   type TreeBuild,
 } from './trees/index';
@@ -21,7 +19,6 @@ import {
   mossMaterial,
   type RockBuild,
 } from './rocks/index';
-import { presetOf, qualityState } from '../core/quality';
 
 /*
  * Props at true scale (player = 1.8 units is the base reference):
@@ -294,12 +291,8 @@ function hutParts(): { wood: THREE.BufferGeometry[]; windows: THREE.BufferGeomet
 export function buildProps(
   heights: Heightfield,
   scene: THREE.Scene,
-): { obstacles: CircleObstacle[]; group: THREE.Group } {
+): { obstacles: CircleObstacle[] } {
   const obstacles: CircleObstacle[] = [];
-  const group = new THREE.Group();
-  scene.add(group);
-  const qp = presetOf();
-  const useBillboard = qualityState.current === 'low';
   const rnd = mulberry32(CONFIG.world.seed * 31 + 7);
   const half = CONFIG.world.size / 2 - 60;
   // DoubleSide: thin thatch/gable shells must never vanish from above (they did in the wild).
@@ -347,7 +340,7 @@ export function buildProps(
     // Three LOD bands by distance from the valley centre (outer chunks use
     // player-distance bands — see chunks.ts).
     const distC = Math.hypot(x, z);
-    const band = distC < qp.centralFullM ? 0 : distC < qp.centralMidM ? 1 : 2;
+    const band = distC < CONFIG.chunks.treeNearDistance ? 0 : distC < CONFIG.chunks.treeMidDistance ? 1 : 2;
     const pine = y >= CONFIG.props.coniferMinH || (y > 12 && moist > 0.66);
     // White blossom trees everywhere on open ground (pink kind removed).
     const prefix = pine ? 'pine' : 'bl';
@@ -491,7 +484,7 @@ export function buildProps(
     if (im.instanceColor) im.instanceColor.needsUpdate = true;
     im.castShadow = true;
     im.receiveShadow = true;
-    group.add(im);
+    scene.add(im);
   };
 
   // Realistic trees (src/world/trees): tapered bent limbs + alpha-tested
@@ -517,7 +510,7 @@ export function buildProps(
     im.receiveShadow = true;
     im.customDepthMaterial = treeDepthMaterial(build);
     im.computeBoundingSphere();
-    group.add(im);
+    scene.add(im);
   };
   const BLOSSOM_SEEDS = [101, 202, 303];
   const PINE_SEEDS = [707, 808, 909];
@@ -526,13 +519,8 @@ export function buildProps(
   PINE_SEEDS.forEach((sd, i) => scatterTrees(buildPineTree(sd, 'full'), treeSpots[`pine${suffixes[i]}` as TreeKey]));
   scatterTrees(buildBlossomTree(BLOSSOM_SEEDS[0], 'mid'), treeSpots.blM);
   scatterTrees(buildPineTree(PINE_SEEDS[0], 'mid'), treeSpots.pineM);
-  if (useBillboard) {
-    scatterTrees(buildBlossomBillboard(BLOSSOM_SEEDS[1]), treeSpots.blS);
-    scatterTrees(buildPineBillboard(PINE_SEEDS[1]), treeSpots.pineS);
-  } else {
-    scatterTrees(buildBlossomTree(BLOSSOM_SEEDS[1], 'far'), treeSpots.blS);
-    scatterTrees(buildPineTree(PINE_SEEDS[1], 'far'), treeSpots.pineS);
-  }
+  scatterTrees(buildBlossomTree(BLOSSOM_SEEDS[1], 'far'), treeSpots.blS);
+  scatterTrees(buildPineTree(PINE_SEEDS[1], 'far'), treeSpots.pineS);
   scatter(bushGeometry(false), shrubSpots, 0.05, false, true);
   scatter(bushGeometry(true), berrySpots, 0.05, false, true);
 
@@ -562,8 +550,8 @@ export function buildProps(
     moss.receiveShadow = true;
     body.computeBoundingSphere();
     moss.computeBoundingSphere();
-    group.add(body);
-    group.add(moss);
+    scene.add(body);
+    scene.add(moss);
   };
   const nearRocks = [buildBoulder(11), buildBoulder(23), buildBoulder(47)];
   nearRocks.forEach((rb, v) => scatterRocks(rb, rockSpots.filter((sp) => sp.v === v)));
@@ -583,7 +571,7 @@ export function buildProps(
     stones.castShadow = true;
     stones.receiveShadow = true;
     stones.computeBoundingSphere();
-    group.add(stones);
+    scene.add(stones);
   }
 
   // ---- huts: clusters of 2–4 facing the path, grounded, merged ----
@@ -636,14 +624,14 @@ export function buildProps(
   const huts = new THREE.Mesh(merge(allWood), flatMat);
   huts.castShadow = true;
   huts.receiveShadow = true;
-  group.add(huts);
+  scene.add(huts);
 
   // Warm paper windows glow softly at all times of day (basic material).
   const winMat = new THREE.MeshBasicMaterial({ vertexColors: true });
   const winMesh = new THREE.Mesh(merge(allWindows), winMat);
-  group.add(winMesh);
+  scene.add(winMesh);
 
-  return { obstacles, group };
+  return { obstacles };
 }
 
 /** Pushes an actor out of circular obstacles (huts / boulders). */

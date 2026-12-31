@@ -7,8 +7,6 @@ import { mulberry32 } from './props';
 import {
   buildBlossomTree,
   buildPineTree,
-  buildBlossomBillboard,
-  buildPineBillboard,
   treeDepthMaterial,
   type TreeBuild,
   type TreeLod,
@@ -21,7 +19,7 @@ import {
   mossMaterial,
   type RockBuild,
 } from './rocks/index';
-import { presetOf, qualityState, type QualityPreset, type QualityName } from '../core/quality';
+import { presetOf, type QualityPreset } from '../core/quality';
 
 /*
  * Chunked outer world — everything beyond the central 2048 m valley square.
@@ -111,16 +109,13 @@ export class ChunkManager {
   private root = new THREE.Group();
   private chunks = new Map<string, Chunk>();
   private terrainMat: THREE.Material;
-  private treeSets: Record<TreeKind, Record<TreeLod | 'billboard', TreeBuild[]>>;
+  private treeSets: Record<TreeKind, Record<TreeLod, TreeBuild[]>>;
   private nearRocks: RockBuild[];
   private farRock: RockBuild;
   private stoneGeo: THREE.BufferGeometry;
   private rockMat: THREE.Material;
   private mossMat: THREE.Material;
-  private treeFullM = 60;
-  private treeMidM = 150;
-  private chunkStride = 1;
-  private useBillboard = false;
+  private chunkStride = 1; // density lever only (preset instance count)
   private lastFocus = new THREE.Vector3();
   private silhouette: THREE.Mesh;
 
@@ -135,28 +130,22 @@ export class ChunkManager {
     // once and shared by every chunk's instanced meshes.
     const mkSet = (
       fn: (seed: number, lod: TreeLod) => TreeBuild,
-      fnBillboard: (seed: number) => TreeBuild,
       seeds: number[],
-    ): Record<TreeLod | 'billboard', TreeBuild[]> => ({
+    ): Record<TreeLod, TreeBuild[]> => ({
       full: seeds.map((sd) => fn(sd, 'full')),
       mid: seeds.map((sd) => fn(sd, 'mid')),
       far: seeds.map((sd) => fn(sd, 'far')),
-      billboard: seeds.map((sd) => fnBillboard(sd)),
     });
     this.treeSets = {
-      pine: mkSet(buildPineTree, buildPineBillboard, [707, 808, 909]),
-      blossom: mkSet(buildBlossomTree, buildBlossomBillboard, [101, 202, 303]),
+      pine: mkSet(buildPineTree, [707, 808, 909]),
+      blossom: mkSet(buildBlossomTree, [101, 202, 303]),
     };
-    const qp0 = presetOf();
-    this.treeFullM = qp0.treeFullM;
-    this.treeMidM = qp0.treeMidM;
-    this.chunkStride = qp0.chunkStride;
-    this.useBillboard = qualityState.current === 'low';
     this.nearRocks = [buildBoulder(11), buildBoulder(23), buildBoulder(47)];
     this.farRock = buildFarRock(71);
     this.stoneGeo = buildStone(97);
     this.rockMat = rockMaterials();
     this.mossMat = mossMaterial();
+    this.chunkStride = presetOf().chunkStride;
 
     // Far ocean disc under the central one: water continues to the horizon
     // everywhere the legacy disc (radius ~1.47 km around the origin) ends.
@@ -286,21 +275,27 @@ export class ChunkManager {
   }
 
   private bandFor(centerDist: number): Band {
-    if (centerDist < this.treeFullM) return 0;
-    if (centerDist < this.treeMidM) return 1;
+    if (centerDist < CONFIG.veg.treeFullM) return 0;
+    if (centerDist < CONFIG.veg.treeMidM) return 1;
     return 2;
   }
 
+  private rectDist(cx: number, cz: number, x: number, z: number): number {
+    const size = CONFIG.chunks.size;
+    const minX = cx * size;
+    const minZ = cz * size;
+    const dx = Math.max(minX - x, 0, x - (minX + size));
+    const dz = Math.max(minZ - z, 0, z - (minZ + size));
+    return Math.hypot(dx, dz);
+  }
+
   /**
-   * Quality preset switch (live, no reload): new LOD distances + instance
-   * stride. Loaded chunks rebuild their tree/rock meshes immediately;
-   * unloaded ones pick the preset up when they stream in.
+   * Quality preset switch (density only): stride-thins tree/rock/stone
+   * instances in loaded chunks and rebuilds their meshes. Tree shapes and
+   * LOD bands are preset-independent (approved look on every preset).
    */
-  setQuality(p: QualityPreset, name: QualityName) {
-    this.treeFullM = p.treeFullM;
-    this.treeMidM = p.treeMidM;
+  setQuality(p: QualityPreset) {
     this.chunkStride = p.chunkStride;
-    this.useBillboard = name === 'low';
     const size = CONFIG.chunks.size;
     for (const chunk of this.chunks.values()) {
       for (const m of chunk.rockMeshes) {
@@ -315,15 +310,6 @@ export class ChunkManager {
       );
       this.applyBand(chunk, this.bandFor(centerDist));
     }
-  }
-
-  private rectDist(cx: number, cz: number, x: number, z: number): number {
-    const size = CONFIG.chunks.size;
-    const minX = cx * size;
-    const minZ = cz * size;
-    const dx = Math.max(minX - x, 0, x - (minX + size));
-    const dz = Math.max(minZ - z, 0, z - (minZ + size));
-    return Math.hypot(dx, dz);
   }
 
   private biomeColor(x: number, z: number, h: number, slope: number, moist: number, out: THREE.Color) {
@@ -527,8 +513,7 @@ export class ChunkManager {
     }
     chunk.treeMeshes = [];
     chunk.band = band;
-    const lod: TreeLod | 'billboard' =
-      band === 2 && this.useBillboard ? 'billboard' : band === 0 ? 'full' : band === 1 ? 'mid' : 'far';
+    const lod: TreeLod = band === 0 ? 'full' : band === 1 ? 'mid' : 'far';
     const kinds: TreeKind[] = ['pine', 'blossom'];
     for (const kind of kinds) {
       for (let v = 0; v < 3; v++) {

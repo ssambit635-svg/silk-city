@@ -14,7 +14,6 @@ import { Player } from '../player/player';
 import { Horse } from '../horse/horse';
 import { DebugOverlay } from '../ui/debug';
 import { initTouch } from '../ui/touch';
-import { buildPetals, type PetalField } from '../world/petals';
 import { detectQuality, nextQuality, presetOf, qualityState, type QualityName } from './quality';
 
 /*
@@ -35,8 +34,6 @@ export class Game {
   private obstacles: CircleObstacle[];
   private grass: GrassField;
   private flowers: FlowerField;
-  private petals: PetalField;
-  private propsGroup: THREE.Group | null = null;
   private qualityName: QualityName;
   private terrain: { update: (dt: number) => void };
   private chunks: ChunkManager;
@@ -75,11 +72,8 @@ export class Game {
     this.terrain = buildTerrain(this.heights, this.scene);
     const props = buildProps(this.heights, this.scene);
     this.obstacles = props.obstacles;
-    this.propsGroup = props.group;
     this.grass = buildGrass(this.heights, this.obstacles, this.scene);
     this.flowers = buildFlowers(this.heights, this.scene);
-    this.petals = buildPetals(this.scene, this.heights);
-    this.petals.setEnabled(qp0.petals);
     this.chunks = new ChunkManager(this.heights, this.scene);
 
     this.sky = new Sky(this.scene, qp0.shadowMap);
@@ -98,7 +92,7 @@ export class Game {
       window.innerWidth,
       window.innerHeight,
       () => this.sky.sun, // kit sun arrives async with the sky HDR
-      { pixelRatio: qp0.pixelRatio, lookSteps: qp0.lookSteps, bloomScale: qp0.bloomScale },
+      qp0.pixelRatio,
     );
     this.debug = new DebugOverlay(document.getElementById('debug')!);
     this.input.onToggleDebug = () => this.debug.toggle();
@@ -114,7 +108,7 @@ export class Game {
     if (e.code === 'KeyP') this.applyQuality(nextQuality(this.qualityName));
   };
 
-  /** Live preset switch (P key) — no reload. */
+  /** Live preset switch (P key) — only count/distance/shadow/pixel-ratio change. */
   private applyQuality(name: QualityName) {
     this.qualityName = name;
     qualityState.current = name;
@@ -123,23 +117,7 @@ export class Game {
     this.sky.setShadowSize(p.shadowMap);
     this.grass.setPreset(p, this.tmpFocus);
     this.flowers.setPreset(p, this.tmpFocus);
-    this.petals.setEnabled(p.petals);
-    this.chunks.setQuality(p, name);
-    this.rebuildProps();
-  }
-
-  /** Central valley props rebuild at the new preset's LOD bands (seeded spots are identical). */
-  private rebuildProps() {
-    if (this.propsGroup) {
-      this.scene.remove(this.propsGroup);
-      this.propsGroup.traverse((o) => {
-        if (o instanceof THREE.Mesh || o instanceof THREE.InstancedMesh) o.geometry?.dispose();
-      });
-      this.propsGroup = null;
-    }
-    const props = buildProps(this.heights, this.scene);
-    this.propsGroup = props.group;
-    this.obstacles = props.obstacles;
+    this.chunks.setQuality(p);
   }
 
   private onResize = () => {
@@ -217,7 +195,6 @@ export class Game {
     this.grass.update(dt, this.tmpFocus);
     updateTreeWind(this.clock.elapsedTime);
     this.flowers.update(dt, this.tmpFocus);
-    this.petals.update(dt, this.tmpFocus, this.heights);
     this.terrain.update(dt); // drifting water normals
     this.chunks.update(dt, this.tmpFocus); // streaming outer world (1 chunk/frame budget)
     this.sky.tick(dt); // cloud drift

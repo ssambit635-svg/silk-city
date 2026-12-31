@@ -160,31 +160,23 @@ export const CONFIG = {
     warm: 0,
   },
   quality: {
-    // Performance presets (src/core/quality.ts). Switch live with the P key
-    // in the debug overlay — no reload. HIGH preserves the current look
-    // exactly (16000 tufts, 11 blades, 42→80 m fade, 60/150 m tree LODs,
-    // 300/620 m central bands); it only gains Look shaft steps (12→16,
-    // strictly better) and the subtle blossom-petal ambience. LOW is the
-    // Iris Xe laptop target at 1280×720: PR 1, steps 8, 1024 shadows,
-    // half-res bloom, sparse short grass, billboard trees beyond 40 m,
-    // chunk props strided to a third — under ~6,000 instances total.
+    // Performance presets (src/core/quality.ts, P key cycles live).
+    // RULE (Phase 1.16, after the 1.15 visual regression): a preset may ONLY
+    // change instance count, draw distance (grass fade), shadow size, and
+    // pixel ratio. Tree shape/crown, grass blades and ground material are
+    // IDENTICAL on every preset — low looks the same as high, just sparser
+    // and shorter-ranged. HIGH = the approved Phase 1.14 look exactly.
     low: {
-      pixelRatio: 1.0, lookSteps: 8, shadowMap: 1024, bloomScale: 0.5,
-      grassTufts: 2400, grassBlades: 7, grassFadeNear: 16, grassFadeFar: 30,
-      treeFullM: 40, treeMidM: 40, centralFullM: 40, centralMidM: 70,
-      chunkStride: 3, petals: false,
+      pixelRatio: 1.0, shadowMap: 1024,
+      grassTufts: 2400, grassFadeNear: 16, grassFadeFar: 30, chunkStride: 3,
     },
     medium: {
-      pixelRatio: 1.25, lookSteps: 12, shadowMap: 2048, bloomScale: 0.75,
-      grassTufts: 8000, grassBlades: 9, grassFadeNear: 30, grassFadeFar: 45,
-      treeFullM: 60, treeMidM: 150, centralFullM: 300, centralMidM: 620,
-      chunkStride: 1, petals: true,
+      pixelRatio: 1.25, shadowMap: 2048,
+      grassTufts: 8000, grassFadeNear: 30, grassFadeFar: 45, chunkStride: 1,
     },
     high: {
-      pixelRatio: 1.5, lookSteps: 16, shadowMap: 2048, bloomScale: 1.0,
-      grassTufts: 16000, grassBlades: 11, grassFadeNear: 42, grassFadeFar: 80,
-      treeFullM: 60, treeMidM: 150, centralFullM: 300, centralMidM: 620,
-      chunkStride: 1, petals: true,
+      pixelRatio: 1.5, shadowMap: 2048,
+      grassTufts: 16000, grassFadeNear: 42, grassFadeFar: 80, chunkStride: 1,
     },
   },
   ground: {
