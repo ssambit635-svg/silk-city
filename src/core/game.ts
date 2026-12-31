@@ -54,6 +54,12 @@ export class Game {
   private tmpWish = new THREE.Vector3();
   private tmpSaddle = new THREE.Vector3();
   private tmpFocus = new THREE.Vector3();
+  // Phase 1.21 floating origin: world coords stay player-centric for all
+  // gameplay math; the SCENE is shifted so render vertices stay near the
+  // origin (see loop). Camera is a scene child so its world matrix shifts
+  // with everything else.
+  private originShiftX = 0;
+  private originShiftZ = 0;
 
   constructor(private canvas: HTMLCanvasElement) {
     // Kit pipeline: no canvas MSAA (antialias:false) — the Look target carries 4x MSAA.
@@ -84,10 +90,14 @@ export class Game {
     this.player = new Player(this.heights);
     this.horse = new Horse(this.heights, CONFIG.spawn.x + 7, CONFIG.spawn.z - 5, Math.PI * 0.82);
     this.scene.add(this.player.group);
-    this.scene.add(this.horse.group);
+    // Phase 1.21: horse HIDDEN until its rebuild (placeholder model read as
+    // a legless blob with a floating saddle; rider clipped into it). Not
+    // added to the scene and never updated: zero draw calls, no clip. The
+    // body collider (collision.ts horseCol) stays inactive while hidden.
 
     this.input = new Input(canvas);
     this.follow = new FollowCamera(window.innerWidth / window.innerHeight);
+    this.scene.add(this.follow.camera); // floating origin: shifts with the scene
     this.post = new LookPost(
       this.renderer,
       this.scene,
@@ -135,6 +145,8 @@ export class Game {
   };
 
   private handleMountToggle() {
+    // Phase 1.21: mounting disabled while the horse is hidden (rebuild later).
+    return;
     if (!this.mounted) {
       const dx = this.horse.pos.x - this.player.pos.x;
       const dz = this.horse.pos.z - this.player.pos.z;
@@ -182,7 +194,7 @@ export class Game {
 
     if (!this.mounted) {
       this.player.update(dt, this.tmpWish, this.input.sprint, jump, this.heights, this.obstacles);
-      this.horse.update(dt, null, this.heights, this.obstacles);
+      // horse.update skipped while hidden (Phase 1.21).
       this.tmpFocus.copy(this.player.pos);
     } else {
       this.horse.update(
@@ -199,6 +211,15 @@ export class Game {
       this.tmpSaddle.y -= 0.42; // sit into the saddle
       this.player.setRiding(this.tmpSaddle, this.horse.yaw);
       this.tmpFocus.copy(this.horse.pos);
+    }
+
+    // Phase 1.21 floating origin: once the player is >1 km from the
+    // current origin, re-anchor the scene there (snapped to 16 m so chunk
+    // seams never swim). All gameplay keeps world coordinates.
+    if (Math.hypot(this.player.pos.x - this.originShiftX, this.player.pos.z - this.originShiftZ) > 1000) {
+      this.originShiftX = Math.round(this.player.pos.x / 16) * 16;
+      this.originShiftZ = Math.round(this.player.pos.z / 16) * 16;
+      this.scene.position.set(-this.originShiftX, 0, -this.originShiftZ);
     }
 
     this.grass.update(dt, this.tmpFocus);
@@ -222,6 +243,10 @@ export class Game {
         preset: this.qualityName.toUpperCase(),
         frameMs: this.fpsEma > 0 ? 1000 / this.fpsEma : undefined,
         drawCalls: this.renderer.info.render.calls,
+        grounded: this.player.grounded,
+        collisHits: this.player.collisionHits,
+        falls: this.player.falls,
+        boundsHit: this.player.boundsHit,
         postMs: this.post.active ? this.post.costMs : undefined,
         postLabel: this.post.bloomEnabled ? 'look' : 'look (no bloom)',
         chunks: this.chunks.stats.loaded,

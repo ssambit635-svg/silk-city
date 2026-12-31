@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { CONFIG, clamp, smoothstep } from '../config';
-import { BIOME, DEM_ACTIVE, detailNoise, distToStream, type Heightfield } from './heightfield';
+import { BIOME, DEM_ACTIVE, STREAM_POINTS, detailNoise, distToStream, type Heightfield } from './heightfield';
 import { injectHeightFog } from './heightfog';
-import { distToPath } from './path';
+import { distToPath, PATH_ROUTES } from './path';
 import { grassSurface, rockSurface, soilSurface } from '../render/groundMaterials';
 import { mulberry32 } from './props';
 import {
@@ -21,6 +21,7 @@ import {
   type RockBuild,
 } from './rocks/index';
 import { presetOf, type QualityPreset } from '../core/quality';
+import { addCircle, removeColliders } from './collision';
 
 /*
  * Chunked outer world — everything beyond the central 2048 m valley square.
@@ -117,6 +118,14 @@ export class ChunkManager {
   private rockMat: THREE.Material;
   private mossMat: THREE.Material;
   private chunkStride = 1; // density lever only (preset instance count)
+  // Phase 1.21 global instanced pools: ONE InstancedMesh per tree variant
+  // (kind x band x seed) and per rock variant, scene-wide. Per-chunk
+  // instancing cost 24 draw calls/chunk (~750 total); pools cost ~45 total
+  // regardless of chunk count. Rebuilt on chunk load/unload, band change,
+  // or preset switch (dirty flag flushed in update()).
+  private treePools = new Map<string, THREE.InstancedMesh>();
+  private rockPools = new Map<string, THREE.InstancedMesh>();
+  private poolsDirty = true;
   private lastFocus = new THREE.Vector3();
   private silhouette: THREE.Mesh;
 
@@ -214,7 +223,10 @@ export class ChunkManager {
   update(_dt: number, focus: THREE.Vector3) {
     this.lastFocus.copy(focus);
     const size = CONFIG.chunks.size;
-    const loadR = CONFIG.chunks.loadRadius;
+    // Phase 1.21: draw-distance is a preset lever (low 560 / med 700 /
+    // high 800 m) — the draw-call budget lever; visuals of the near field
+    // stay preset-independent.
+    const loadR = presetOf().chunkLoadRadius ?? CONFIG.chunks.loadRadius;
     const unloadR = CONFIG.chunks.unloadRadius;
     const halfChunks = CONFIG.world.size / 2 / size; // 4: central square = chunks -4..3
 
@@ -231,8 +243,7 @@ export class ChunkManager {
         if (!DEM_ACTIVE && cx >= -halfChunks && cx < halfChunks && cz >= -halfChunks && cz < halfChunks) continue;
         const rd = this.rectDist(cx, cz, focus.x, focus.z);
         if (rd > loadR) continue;
-        const centerDist = Math.hypot(cx * size + size / 2 - focus.x, cz * size + size / 2 - focus.z);
-        desired.set(`${cx},${cz}`, { cx, cz, dist: centerDist });
+        desired.set(`${cx},${cz}`, { cx, cz, dist: rd });
       }
     }
 
@@ -257,13 +268,13 @@ export class ChunkManager {
       }
     }
 
-    // LOD band changes rebuild that chunk's tree meshes.
+    // LOD band changes rebuild that chunk's tree meshes. Phase 1.21:
+    // bands keyed by RECT distance to the chunk (not chunk centre) — a tree
+    // at this chunk's near edge must show full LOD when the player stands
+    // next to it; centre-distance banding turned near-edge trees into far
+    // billboard "puffs on sticks" (user-reported: tall tan column).
     for (const chunk of this.chunks.values()) {
-      const centerDist = Math.hypot(
-        chunk.cx * size + size / 2 - focus.x,
-        chunk.cz * size + size / 2 - focus.z,
-      );
-      const band = this.bandFor(centerDist);
+      const band = this.bandFor(this.rectDist(chunk.cx, chunk.cz, focus.x, focus.z));
       if (band !== chunk.band) this.applyBand(chunk, band);
     }
 
@@ -274,15 +285,17 @@ export class ChunkManager {
       Math.round(focus.z / size) * size,
     );
 
+    if (this.poolsDirty) this.rebuildPools();
+
     let instances = 0;
     for (const c of this.chunks.values()) instances += c.instances;
     this.stats.loaded = this.chunks.size;
     this.stats.instances = instances;
   }
 
-  private bandFor(centerDist: number): Band {
-    if (centerDist < CONFIG.veg.treeFullM) return 0;
-    if (centerDist < CONFIG.veg.treeMidM) return 1;
+  private bandFor(rectDist: number): Band {
+    if (rectDist < CONFIG.veg.treeFullM) return 0;
+    if (rectDist < CONFIG.veg.treeMidM) return 1;
     return 2;
   }
 
@@ -310,15 +323,67 @@ export class ChunkManager {
       }
       chunk.rockMeshes = [];
       this.createRocks(chunk);
-      const centerDist = Math.hypot(
-        chunk.cx * size + size / 2 - this.lastFocus.x,
-        chunk.cz * size + size / 2 - this.lastFocus.z,
-      );
-      this.applyBand(chunk, this.bandFor(centerDist));
+      this.applyBand(chunk, this.bandFor(this.rectDist(chunk.cx, chunk.cz, this.lastFocus.x, this.lastFocus.z)));
+      this.registerChunkColliders(chunk);
     }
   }
 
-  private biomeColor(x: number, z: number, h: number, slope: number, moist: number, out: THREE.Color) {
+  /**
+   * Exact min distance from an axis-aligned rect to a polyline (0 when a
+   * segment crosses/touches the rect). Phase 1.21 perf: per-vertex
+   * distToStream/distToPath cost ~40% of chunk build; when the whole chunk
+   * rect is beyond the term's influence radius the per-vertex calls are
+   * skipped with an identical result (the smoothstep/exp terms are zero).
+   */
+  private rectPolylineDist(
+    minX: number, minZ: number, maxX: number, maxZ: number,
+    pts: readonly (readonly [number, number])[] | readonly { x: number; z: number }[],
+  ): number {
+    let best = Infinity;
+    const ptToRect = (px: number, pz: number) => {
+      const dx = Math.max(minX - px, 0, px - maxX);
+      const dz = Math.max(minZ - pz, 0, pz - maxZ);
+      return Math.hypot(dx, dz);
+    };
+    const segRect = (ax: number, az: number, bx: number, bz: number): number => {
+      // Exact segment-rect distance: Liang-Barsky clip => crossing = 0;
+      // otherwise endpoints-to-rect and corners-to-segment cover the min.
+      const dx = bx - ax;
+      const dz = bz - az;
+      let t0 = 0;
+      let t1 = 1;
+      let crosses = true;
+      for (const [p, q] of [[-dx, ax - minX], [dx, maxX - ax], [-dz, az - minZ], [dz, maxZ - az]] as const) {
+        if (p === 0) {
+          if (q < 0) { crosses = false; break; }
+        } else {
+          const r = q / p;
+          if (p < 0) { if (r > t1) { crosses = false; break; } if (r > t0) t0 = r; }
+          else { if (r < t0) { crosses = false; break; } if (r < t1) t1 = r; }
+        }
+      }
+      if (crosses && t0 <= t1) return 0;
+      let m = Math.min(ptToRect(ax, az), ptToRect(bx, bz));
+      const len2 = dx * dx + dz * dz || 1e-9;
+      for (const [cx, cz] of [[minX, minZ], [maxX, minZ], [minX, maxZ], [maxX, maxZ]] as const) {
+        let t = ((cx - ax) * dx + (cz - az) * dz) / len2;
+        t = Math.max(0, Math.min(1, t));
+        m = Math.min(m, Math.hypot(cx - (ax + dx * t), cz - (az + dz * t)));
+      }
+      return m;
+    };
+    const P: readonly (readonly [number, number])[] = pts.map((p) =>
+      'x' in p ? (([p.x, p.z] as const)) : (p as readonly [number, number]),
+    );
+    for (let i = 0; i < P.length - 1; i++) {
+      const d = segRect(P[i][0], P[i][1], P[i + 1][0], P[i + 1][1]);
+      if (d < best) best = d;
+      if (best === 0) break;
+    }
+    return best;
+  }
+
+  private biomeColor(x: number, z: number, h: number, slope: number, moist: number, out: THREE.Color, nearRiver = true, nearPath = true) {
     const water = CONFIG.world.waterLevel;
     if (h < water) {
       out.copy(PAL.sand).lerp(PAL.seabed, smoothstep(-0.4, -3.5, h));
@@ -336,12 +401,12 @@ export class ChunkManager {
     const rockF = Math.max(smoothstep(0.27, 0.5, slope), smoothstep(BIOME.rockH0, BIOME.rockH1, h) * 0.85);
     out.lerp(PAL.rock, rockF);
     out.lerp(PAL.rockLight, smoothstep(0.42, 0.14, slope) * smoothstep(BIOME.crestH0, BIOME.crestH1, h) * 0.65);
-    const sd = distToStream(x, z);
+    const sd = nearRiver ? distToStream(x, z) : 999;
     const wetBand = Math.exp(-(sd * sd) / 72);
     out.lerp(PAL.wetRock, wetBand * clamp(rockF * 0.9 + smoothstep(0.16, 0.3, slope) * 0.6, 0, 1) * 0.6);
     // Dirt path (DEM village connectors; inert in the procedural valley
     // where chunks never come near a route).
-    const pd = distToPath(x, z);
+    const pd = nearPath ? distToPath(x, z) : 9999;
     out.lerp(PAL.dryEarth, smoothstep(CONFIG.path.width * 1.5, CONFIG.path.width * 0.6, pd) * 0.75);
     out.lerp(PAL.pathCentre, smoothstep(CONFIG.path.width, CONFIG.path.width * 0.3, pd) * 0.85);
     out.lerp(WHITE_TINT, CONFIG.ground.vertexTintMix);
@@ -366,13 +431,25 @@ export class ChunkManager {
       pos.setXYZ(i, wx, this.heights.heightAt(wx, wz), wz);
     }
     geo.computeVertexNormals();
+    // Phase 1.21 perf gate (identical colours): skip per-vertex river/path
+    // distances when the chunk rect is beyond their influence radii.
+    const nearRiver = this.rectPolylineDist(originX, originZ, originX + size, originZ + size, STREAM_POINTS) <= 30;
+    let nearPath = false;
+    if (PATH_ROUTES.length) {
+      for (const route of PATH_ROUTES) {
+        if (this.rectPolylineDist(originX, originZ, originX + size, originZ + size, route) <= CONFIG.path.width * 1.5 + 0.5) {
+          nearPath = true;
+          break;
+        }
+      }
+    }
     const nor = geo.attributes.normal;
     const colors = new Float32Array(pos.count * 3);
     const col = new THREE.Color();
     for (let i = 0; i < pos.count; i++) {
       const wx = pos.getX(i);
       const wz = pos.getZ(i);
-      this.biomeColor(wx, wz, pos.getY(i), clamp(1 - nor.getY(i), 0, 1), this.heights.moistureAt(wx, wz), col);
+      this.biomeColor(wx, wz, pos.getY(i), clamp(1 - nor.getY(i), 0, 1), this.heights.moistureAt(wx, wz), col, nearRiver, nearPath);
       col.toArray(colors, i * 3);
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -389,7 +466,7 @@ export class ChunkManager {
       const czw = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
       const sAvg = 1 - (nor.getY(a) + nor.getY(b) + nor.getY(c)) / 3;
       if (sAvg > 0.24) rockIdx.push(a, b, c);
-      else (distToPath(cxw, czw) < CONFIG.path.width * 1.35 ? soilIdx : grassIdx).push(a, b, c);
+      else (!nearPath || distToPath(cxw, czw) >= CONFIG.path.width * 1.35 ? grassIdx : soilIdx).push(a, b, c);
     }
     geo.setIndex([...grassIdx, ...soilIdx, ...rockIdx]);
     geo.clearGroups();
@@ -469,108 +546,184 @@ export class ChunkManager {
     };
     this.applyBand(chunk, band);
     this.createRocks(chunk);
+    this.registerChunkColliders(chunk);
     this.chunks.set(`${cx},${cz}`, chunk);
     this.root.add(group);
   }
 
-  private makeInstanced(
+  private createRocks(_chunk: Chunk) {
+    // Phase 1.21: rocks now live in the global pools (rebuildPools).
+    this.poolsDirty = true;
+  }
+
+  /** Band assignment only; meshes come from the global pools. */
+  private applyBand(chunk: Chunk, band: Band) {
+    chunk.band = band;
+    this.poolsDirty = true;
+  }
+
+  private ensurePool(
+    map: Map<string, THREE.InstancedMesh>,
+    key: string,
     geo: THREE.BufferGeometry,
     mat: THREE.Material | THREE.Material[],
-    spots: { x: number; z: number; y: number; yaw: number; s: number }[],
-    tintSeed: number,
-    castShadow = true,
-  ): THREE.InstancedMesh | null {
-    if (!spots.length) return null;
-    const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
-    const m4 = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const e = new THREE.Euler();
-    const v = new THREE.Vector3();
-    const sc = new THREE.Vector3();
-    const col = new THREE.Color();
-    spots.forEach((sp, i) => {
-      e.set(0, sp.yaw, 0);
-      q.setFromEuler(e);
-      v.set(sp.x, sp.y, sp.z);
-      sc.set(sp.s, sp.s, sp.s);
-      m4.compose(v, q, sc);
-      mesh.setMatrixAt(i, m4);
-      const tv = 0.86 + (((i * 37 + tintSeed) % 10) / 10) * 0.28;
-      col.setRGB(tv, tv * (0.96 + ((i * 13) % 7) * 0.012), tv * 0.97);
-      mesh.setColorAt(i, col);
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    mesh.castShadow = castShadow;
-    mesh.receiveShadow = true;
+    need: number,
+    castShadow: boolean,
+    depthMat?: THREE.Material,
+  ): THREE.InstancedMesh {
+    let mesh = map.get(key);
+    const cap = mesh ? mesh.instanceMatrix.count : 0;
+    if (!mesh || cap < need) {
+      if (mesh) {
+        this.root.remove(mesh);
+        mesh.dispose();
+      }
+      mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, Math.ceil(need * 1.3) + 16));
+      mesh.frustumCulled = false;
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = true;
+      if (depthMat) mesh.customDepthMaterial = depthMat;
+      this.root.add(mesh);
+      map.set(key, mesh);
+    }
+    mesh.count = need;
     return mesh;
   }
 
-  private createRocks(chunk: Chunk) {
-    chunk.rockMeshes = [];
-    const addVariant = (rb: RockBuild, spotsIn: Spot[]) => {
-      const spots = this.chunkStride > 1 ? spotsIn.filter((_, i) => i % this.chunkStride === 0) : spotsIn;
-      if (!spots.length) return;
-      const body = this.makeInstanced(rb.body, this.rockMat, spots, chunk.cx * 7 + chunk.cz);
-      const moss = this.makeInstanced(rb.moss, this.mossMat, spots, chunk.cx * 7 + chunk.cz, false);
-      if (body) {
-        chunk.rockMeshes.push(body);
-        chunk.group.add(body);
+  /** Rewrite all pool instance matrices from the loaded chunks. */
+  private rebuildPools() {
+    const stride = this.chunkStride;
+    const bandName = ['full', 'mid', 'far'] as const;
+    const kinds: TreeKind[] = ['pine', 'blossom'];
+    // Pass 1: per-pool counts (+ per-chunk instance totals for stats).
+    const treeNeed = new Map<string, number>();
+    const rockNeed = new Map<string, number>();
+    const bump = (m: Map<string, number>, k: string, n: number) => m.set(k, (m.get(k) ?? 0) + n);
+    for (const chunk of this.chunks.values()) {
+      let inst = 0;
+      for (const kind of kinds) {
+        for (let v = 0; v < 3; v++) {
+          const all = chunk.trees.filter((t) => t.kind === kind && t.v === v);
+          const n = stride > 1 ? all.filter((_, i) => i % stride === 0).length : all.length;
+          if (n) bump(treeNeed, `${kind}:${chunk.band}:${v}`, n);
+          inst += n;
+        }
       }
-      if (moss) {
-        chunk.rockMeshes.push(moss);
-        chunk.group.add(moss);
+      for (let v = 0; v < 4; v++) {
+        const all = chunk.rocks.filter((r) => r.v === v);
+        const n = stride > 1 ? all.filter((_, i) => i % stride === 0).length : all.length;
+        if (n) {
+          bump(rockNeed, `b${v}`, n);
+          bump(rockNeed, `m${v}`, n);
+        }
+        inst += n * 2;
       }
-    };
-    this.nearRocks.forEach((rb, v) => addVariant(rb, chunk.rocks.filter((r) => r.v === v)));
-    addVariant(this.farRock, chunk.rocks.filter((r) => r.v === 3));
-    const stoneSpots = this.chunkStride > 1 ? chunk.stones.filter((_, i) => i % this.chunkStride === 0) : chunk.stones;
-    const stones = this.makeInstanced(this.stoneGeo, this.rockMat, stoneSpots, chunk.cx * 11 + chunk.cz);
-    if (stones) {
-      chunk.rockMeshes.push(stones);
-      chunk.group.add(stones);
+      const ns = stride > 1 ? chunk.stones.filter((_, i) => i % stride === 0).length : chunk.stones.length;
+      if (ns) bump(rockNeed, 'stones', ns);
+      inst += ns;
+      chunk.instances = inst;
     }
-    chunk.instances =
-      chunk.treeMeshes.reduce((a, m) => a + m.count, 0) +
-      chunk.rockMeshes.reduce((a, m) => a + m.count, 0);
+    // Ensure pool meshes exist with enough capacity.
+    const treeMesh = new Map<string, THREE.InstancedMesh>();
+    for (const kind of kinds) {
+      for (let band = 0; band < 3; band++) {
+        for (let v = 0; v < 3; v++) {
+          const key = `${kind}:${band}:${v}`;
+          const build = this.treeSets[kind][bandName[band]][v];
+          treeMesh.set(key, this.ensurePool(this.treePools, key, build.geometry, build.materials, treeNeed.get(key) ?? 0, true, treeDepthMaterial(build)));
+        }
+      }
+    }
+    const rockMesh = new Map<string, THREE.InstancedMesh>();
+    for (let v = 0; v < 4; v++) {
+      const rb = v < 3 ? this.nearRocks[v] : this.farRock;
+      rockMesh.set(`b${v}`, this.ensurePool(this.rockPools, `b${v}`, rb.body, this.rockMat, rockNeed.get(`b${v}`) ?? 0, true));
+      rockMesh.set(`m${v}`, this.ensurePool(this.rockPools, `m${v}`, rb.moss, this.mossMat, rockNeed.get(`m${v}`) ?? 0, false));
+    }
+    rockMesh.set('stones', this.ensurePool(this.rockPools, 'stones', this.stoneGeo, this.rockMat, rockNeed.get('stones') ?? 0, true));
+    // Pass 2: write matrices + per-instance tint (same formula as before).
+    const cursors = new Map<string, number>();
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const v3 = new THREE.Vector3();
+    const sc = new THREE.Vector3(1, 1, 1);
+    const col = new THREE.Color();
+    const write = (
+      mesh: THREE.InstancedMesh, key: string,
+      x: number, y: number, z: number, yaw: number, s: number, seed: number,
+    ) => {
+      const i = cursors.get(key) ?? 0;
+      cursors.set(key, i + 1);
+      e.set(0, yaw, 0);
+      q.setFromEuler(e);
+      v3.set(x, y, z);
+      sc.set(s, s, s);
+      m4.compose(v3, q, sc);
+      mesh.setMatrixAt(i, m4);
+      const tv = 0.86 + (((i * 37 + seed) % 10) / 10) * 0.28;
+      col.setRGB(tv, tv * (0.96 + ((i * 13) % 7) * 0.012), tv * 0.97);
+      mesh.setColorAt(i, col);
+    };
+    for (const chunk of this.chunks.values()) {
+      for (const kind of kinds) {
+        for (let v = 0; v < 3; v++) {
+          const key = `${kind}:${chunk.band}:${v}`;
+          const mesh = treeMesh.get(key)!;
+          const all = chunk.trees.filter((t) => t.kind === kind && t.v === v);
+          const spots = stride > 1 ? all.filter((_, i) => i % stride === 0) : all;
+          const seed = chunk.cx * 3 + chunk.cz + v * 17;
+          for (const t of spots) write(mesh, key, t.x, t.y, t.z, t.yaw, t.s, seed);
+        }
+      }
+      for (let v = 0; v < 4; v++) {
+        const all = chunk.rocks.filter((r) => r.v === v);
+        const spots = stride > 1 ? all.filter((_, i) => i % stride === 0) : all;
+        const seed = chunk.cx * 7 + chunk.cz;
+        for (const r of spots) {
+          write(rockMesh.get(`b${v}`)!, `b${v}`, r.x, r.y, r.z, r.yaw, r.s, seed);
+          write(rockMesh.get(`m${v}`)!, `m${v}`, r.x, r.y, r.z, r.yaw, r.s, seed);
+        }
+      }
+      const stoneSpots = stride > 1 ? chunk.stones.filter((_, i) => i % stride === 0) : chunk.stones;
+      for (const st of stoneSpots) write(rockMesh.get('stones')!, 'stones', st.x, st.y, st.z, st.yaw, st.s, chunk.cx * 11 + chunk.cz);
+    }
+    for (const mesh of [...treeMesh.values(), ...rockMesh.values()]) {
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+    this.poolsDirty = false;
   }
 
-  /** (Re)builds tree meshes for an LOD band (full <60 m, mid <150 m, far). */
-  private applyBand(chunk: Chunk, band: Band) {
-    for (const m of chunk.treeMeshes) {
-      chunk.group.remove(m);
-      m.dispose();
-    }
-    chunk.treeMeshes = [];
-    chunk.band = band;
-    const lod: TreeLod = band === 0 ? 'full' : band === 1 ? 'mid' : 'far';
+  /**
+   * Phase 1.21 colliders for this chunk's visible instances only (same
+   * stride filter as the meshes, so low preset never has invisible walls):
+   * trunk cylinders for trees, footprint circles for boulders.
+   */
+  private registerChunkColliders(chunk: Chunk) {
+    const key = `${chunk.cx},${chunk.cz}`;
+    removeColliders(key);
+    const stride = this.chunkStride;
+    // Mirror the mesh subgroup filters exactly (applyBand groups by
+    // kind+variant, createRocks by rock variant).
     const kinds: TreeKind[] = ['pine', 'blossom'];
     for (const kind of kinds) {
       for (let v = 0; v < 3; v++) {
         const all = chunk.trees.filter((t) => t.kind === kind && t.v === v);
-        const spots = this.chunkStride > 1 ? all.filter((_, i) => i % this.chunkStride === 0) : all;
-        if (!spots.length) continue;
-        const build = this.treeSets[kind][lod][v];
-        const mesh = this.makeInstanced(
-          build.geometry,
-          build.materials,
-          spots,
-          chunk.cx * 3 + chunk.cz + v * 17,
-        );
-        if (mesh) {
-          mesh.customDepthMaterial = treeDepthMaterial(build);
-          chunk.treeMeshes.push(mesh);
-          chunk.group.add(mesh);
-        }
+        const spots = stride > 1 ? all.filter((_, i) => i % stride === 0) : all;
+        for (const t of spots) addCircle(t.x, t.z, 0.32 * t.s, t.y + 15, key);
       }
     }
-    chunk.instances =
-      chunk.treeMeshes.reduce((a, m) => a + m.count, 0) +
-      chunk.rockMeshes.reduce((a, m) => a + m.count, 0);
+    for (let v = 0; v < 4; v++) {
+      const all = chunk.rocks.filter((r) => r.v === v);
+      const spots = stride > 1 ? all.filter((_, i) => i % stride === 0) : all;
+      for (const r of spots) addCircle(r.x, r.z, 0.78 * r.s, r.y + 1.05 * r.s, key);
+    }
   }
 
   private disposeChunk(key: string, chunk: Chunk) {
+    this.poolsDirty = true;
+    removeColliders(`${chunk.cx},${chunk.cz}`);
     this.root.remove(chunk.group);
     chunk.terrainGeo.dispose();
     for (const m of chunk.treeMeshes) m.dispose();

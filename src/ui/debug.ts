@@ -9,6 +9,10 @@ export interface DebugStats {
   drawCalls?: number;
   chunks?: number; // loaded outer chunks
   houses?: number; // timber houses built in the villages (Phase 1.20)
+  grounded?: boolean; // player feet on ground (Phase 1.21)
+  collisHits?: number; // collider pushes last frame
+  falls?: number; // fall-through respawns this session
+  boundsHit?: boolean; // clamped by world bound last frame
   instances?: number; // visible instances (chunks + grass pool)
   postMs?: number; // cinematic chain cost (ms); undefined = post off
   postLabel?: string;
@@ -53,6 +57,7 @@ export class DebugOverlay {
       (s.postMs !== undefined ? `POST     <b>${s.postLabel ?? 'grade+bloom'}</b> ${s.postMs.toFixed(1)} ms\n` : '') +
       (s.chunks !== undefined ? `CHUNKS   loaded <b>${s.chunks}</b> · instances <b>${(s.instances ?? 0).toLocaleString('en-US')}</b>\n` : '') +
       (s.houses !== undefined ? `HOUSES   built <b>${s.houses}</b>\n` : '') +
+      (s.grounded !== undefined ? `GROUND   <b>${s.grounded ? 'yes' : 'no'}</b> · collis hits <b>${s.collisHits ?? 0}</b> · falls <b>${s.falls ?? 0}</b>${s.boundsHit ? ' · <b>BOUND CLAMP</b>' : ''}\n` : '') +
       `STATE    <b>${s.mounted ? 'RIDING' : 'ON FOOT'}</b> · ${s.gait}\n` +
       `SPEED    <b>${s.speed.toFixed(1)} m/s</b> (${kmh} km/h)\n` +
       (s.footDebug ? `${s.footDebug}\n` : '') +

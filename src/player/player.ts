@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { CONFIG, clamp, damp, dampAngle, lerp, smoothstep, wrapPi } from '../config';
 import type { Heightfield } from '../world/heightfield';
-import { resolveObstacles, type CircleObstacle } from '../world/props';
+import { resolveColliders } from '../world/collision';
+import type { CircleObstacle } from '../world/props';
 import { person, type KitPersonBones } from '../render/kit/person.js';
 import { MixamoCharacter } from './mixamo';
 
@@ -344,6 +345,10 @@ export class Player {
   speed = 0; // current horizontal speed (debug readout)
   grounded = true;
   mounted = false;
+  // Phase 1.21 collision diagnostics (debug overlay).
+  collisionHits = 0; // colliders pushed against last frame
+  falls = 0; // fall-through respawns this session
+  boundsHit = false; // last frame clamped by the world bound
   /** Animation state label for the debug overlay (idle/walking/...). */
   animLabel = 'idle';
   /** Total drawn triangles of the character (budget check, dev readout). */
@@ -351,6 +356,9 @@ export class Player {
 
   private vel = new THREE.Vector3();
   private vy = 0;
+  private lastValid = new THREE.Vector3(); // last grounded spot (fall respawn)
+  private lastValidY = 0;
+  private fallGrace = 0; // frames since spawn/land where a fall is ignored
   private time = 0;
   private prevPos = new THREE.Vector3();
   private prevYaw = Math.PI;
@@ -928,22 +936,76 @@ export class Player {
     this.vel.x += clamp(tx - this.vel.x, -maxDelta, maxDelta);
     this.vel.z += clamp(tz - this.vel.z, -maxDelta, maxDelta);
 
-    this.pos.x += this.vel.x * dt;
-    this.pos.z += this.vel.z * dt;
-    // Soft world bound.
+    // Phase 1.21: sweep the XZ move in substeps so a sprinting frame can
+    // never tunnel through a thin fence; each substep pushes out of the
+    // colliders and checks that the ground is still climbable (step-up
+    // 0.35 m, max slope 45 deg) — steeper ground slides sideways.
+    const R = cfg.radius ?? 0.35;
+    const STEP = cfg.stepUp ?? 0.35;
+    this.collisionHits = 0;
+    this.boundsHit = false;
+    const wasG = this.grounded;
+    const mx = this.vel.x * dt;
+    const mz = this.vel.z * dt;
+    const dist = Math.hypot(mx, mz);
+    const steps = Math.max(1, Math.ceil(dist / 0.15));
+    const sx = dist > 0 ? mx / steps : 0;
+    const sz = dist > 0 ? mz / steps : 0;
+    for (let i = 0; i < steps; i++) {
+      const px = this.pos.x;
+      const pz = this.pos.z;
+      this.pos.x += sx;
+      this.pos.z += sz;
+      if (wasG && this.vy <= 0.5) {
+        const rise = heights.heightAt(this.pos.x, this.pos.z) - this.pos.y;
+        if (rise > STEP + 0.2) {
+          const run = Math.max(0.01, Math.hypot(sx, sz));
+          const nx = sx / run;
+          const nz = sz / run;
+          const gFwd = heights.heightAt(this.pos.x + nx * 0.5, this.pos.z + nz * 0.5) - this.pos.y;
+          const gBack = heights.heightAt(this.pos.x - nx * 0.5, this.pos.z - nz * 0.5) - this.pos.y;
+          const alongSlope = (gFwd - gBack) / 1.0; // rise over 1 m along move dir
+          if (Math.abs(alongSlope) > 0.15) {
+            // Steep face: slide sideways (downhill-ish) instead of climbing.
+            this.pos.x = px + -nz * STEP * 0.3;
+            this.pos.z = pz + nx * STEP * 0.3;
+          } else {
+            this.pos.x = px;
+            this.pos.z = pz;
+          }
+          this.collisionHits++;
+          continue;
+        }
+      }
+      this.collisionHits += resolveColliders(this.pos, R, this.pos.y);
+    }
+    void obstacles; // legacy props obstacles replaced by collision.ts (Phase 1.21)
+
+    // Soft world bound (hard clamp + debug flag).
     const bd = Math.hypot(this.pos.x, this.pos.z);
     if (bd > CONFIG.world.bound) {
       const s = CONFIG.world.bound / bd;
       this.pos.x *= s;
       this.pos.z *= s;
+      this.boundsHit = true;
     }
-    resolveObstacles(this.pos, 0.55, obstacles);
 
-    // Vertical: fall, land, and snap down gentle slopes while grounded.
+    // Vertical: fall-through guard FIRST (feet far below the surface =
+    // glitch/teleport, not a landing), then fall/land/snap.
     const wasGrounded = this.grounded;
     this.pos.y += this.vy * dt;
     const gy = heights.heightAt(this.pos.x, this.pos.z);
-    if (this.pos.y <= gy) {
+    if (this.fallGrace <= 0 && this.pos.y < gy - (cfg.fallDrop ?? 2)) {
+      console.warn(
+        `[player] fall-through at (${this.pos.x.toFixed(1)}, ${this.pos.y.toFixed(1)}, ${this.pos.z.toFixed(1)}), ground=${gy.toFixed(1)} — respawn at (${this.lastValid.x.toFixed(1)}, ${this.lastValidY.toFixed(1)}, ${this.lastValid.z.toFixed(1)})`,
+      );
+      this.falls++;
+      this.pos.set(this.lastValid.x, heights.heightAt(this.lastValid.x, this.lastValid.z), this.lastValid.z);
+      this.vel.set(0, 0, 0);
+      this.vy = 0;
+      this.grounded = true;
+      this.fallGrace = 90;
+    } else if (this.pos.y <= gy) {
       this.pos.y = gy;
       this.vy = 0;
       this.grounded = true;
@@ -952,6 +1014,15 @@ export class Player {
       this.grounded = true;
     } else {
       this.grounded = false;
+    }
+
+    // Phase 1.21: pin the last valid grounded spot while walking (the
+    // fall-through respawn target); grace period after spawn/land/respawn.
+    if (this.fallGrace > 0) this.fallGrace--;
+    if (this.grounded) {
+      this.lastValid.copy(this.pos);
+      this.lastValidY = heights.heightAt(this.pos.x, this.pos.z);
+      this.fallGrace = Math.max(this.fallGrace, 90);
     }
 
     this.speed = Math.hypot(this.vel.x, this.vel.z);

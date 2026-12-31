@@ -6,6 +6,7 @@ import { injectHeightFog } from './heightfog';
 import { nearestPathPoint } from './path';
 import { DEM_ACTIVE } from './heightfield';
 import { buildVillages } from './houses';
+import { addCircle } from './collision';
 import { distToStream } from './heightfield';
 import {
   buildBlossomTree,
@@ -637,6 +638,9 @@ export function buildProps(
   const winMesh = new THREE.Mesh(merge(allWindows), winMat);
   scene.add(winMesh);
 
+  // Phase 1.21: legacy-fallback colliders from the obstacle list (DEM
+  // villages register their own precise colliders in houses.ts).
+  for (const o of obstacles) addCircle(o.x, o.z, o.r, 5000);
   return { obstacles, houses: hutSpots.length };
 }
 
