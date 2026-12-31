@@ -14,6 +14,8 @@ import { CONFIG } from '../config';
 
 let grassMat: THREE.Material | null = null;
 let soilMat: THREE.Material | null = null;
+let rockMat: THREE.Material | null = null;
+let plankMat: THREE.Material | null = null;
 
 export function grassSurface(): THREE.Material {
   if (!grassMat) {
@@ -30,6 +32,46 @@ export function grassSurface(): THREE.Material {
           });
   }
   return grassMat;
+}
+
+/** Steep-slope rock (Phase 1.20): Poly Haven rock_face_03 scan, world
+ *  triplanar like the ground. Tint matches the vertex rock colour so the
+ *  surface reads correctly even before/without the scan texture. */
+export function rockSurface(): THREE.Material {
+  if (!rockMat) {
+    rockMat =
+      typeof document === 'undefined'
+        ? new THREE.MeshStandardMaterial({ vertexColors: true, color: '#8b8478', roughness: 0.95, metalness: 0 })
+        : surface('rock_face_03', {
+            metres: CONFIG.ground.metres,
+            top: false,
+            wet: 0.12,
+            tint: '#b0a898',
+            key: 'windisle-rock',
+            vertexColors: true,
+          });
+  }
+  return rockMat;
+}
+
+/** Weathered wall planks for the timber-frame houses (Phase 1.20):
+ *  Poly Haven weathered_planks at 2 m tile, world triplanar (kit surface
+ *  handles instancing). Vertex colours carry per-house weathering. */
+export function plankSurface(): THREE.Material {
+  if (!plankMat) {
+    plankMat =
+      typeof document === 'undefined'
+        ? new THREE.MeshStandardMaterial({ vertexColors: true, color: '#7d6248', roughness: 0.92, metalness: 0 })
+        : surface('weathered_planks', {
+            metres: 2,
+            top: false,
+            wet: 0.08,
+            tint: '#b49a7d',
+            key: 'windisle-planks',
+            vertexColors: true,
+          });
+  }
+  return plankMat;
 }
 
 export function soilSurface(): THREE.Material {

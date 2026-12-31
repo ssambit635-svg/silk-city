@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CONFIG, clamp } from '../config';
-import type { Heightfield } from './heightfield';
+import { GRASS_MAX_H, type Heightfield } from './heightfield';
 import { distToPath } from './path';
 import { mulberry32, type CircleObstacle } from './props';
 import { presetOf, type QualityPreset } from '../core/quality';
@@ -333,7 +333,7 @@ interface Placed {
 
 function placeOk(heights: Heightfield, obstacles: CircleObstacle[], x: number, z: number): boolean {
   const y = heights.heightAt(x, z);
-  if (y < CONFIG.world.waterLevel + 0.12 || y > 62) return false;
+  if (y < CONFIG.world.waterLevel + 0.12 || y > GRASS_MAX_H) return false;
   if (heights.slopeAt(x, z) > 0.5) return false;
   if (distToPath(x, z) < CONFIG.grass.barePathDistance) return false;
   for (const o of obstacles) {

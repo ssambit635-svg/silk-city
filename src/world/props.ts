@@ -4,6 +4,8 @@ import { CONFIG, clamp } from '../config';
 import type { Heightfield } from './heightfield';
 import { injectHeightFog } from './heightfog';
 import { nearestPathPoint } from './path';
+import { DEM_ACTIVE } from './heightfield';
+import { buildVillages } from './houses';
 import { distToStream } from './heightfield';
 import {
   buildBlossomTree,
@@ -53,7 +55,7 @@ export function mulberry32(seed: number) {
 }
 
 /** Bake a colour into geometry attributes so parts merge into one mesh. */
-function paint(geo: THREE.BufferGeometry, color: THREE.ColorRepresentation): THREE.BufferGeometry {
+export function paint(geo: THREE.BufferGeometry, color: THREE.ColorRepresentation): THREE.BufferGeometry {
   const g = geo.index ? geo.toNonIndexed() : geo;
   const c = new THREE.Color(color);
   const count = g.attributes.position.count;
@@ -291,7 +293,11 @@ function hutParts(): { wood: THREE.BufferGeometry[]; windows: THREE.BufferGeomet
 export function buildProps(
   heights: Heightfield,
   scene: THREE.Scene,
-): { obstacles: CircleObstacle[] } {
+): { obstacles: CircleObstacle[]; houses: number } {
+  // Phase 1.20 DEM mode: streamed chunks scatter the forest/rocks (10 km
+  // window); villages come from the timber-house builder. The procedural
+  // scatter + legacy huts below remain the no-DEM fallback, unchanged.
+  if (DEM_ACTIVE) return buildVillages(heights, scene);
   const obstacles: CircleObstacle[] = [];
   const rnd = mulberry32(CONFIG.world.seed * 31 + 7);
   const half = CONFIG.world.size / 2 - 60;
@@ -631,7 +637,7 @@ export function buildProps(
   const winMesh = new THREE.Mesh(merge(allWindows), winMat);
   scene.add(winMesh);
 
-  return { obstacles };
+  return { obstacles, houses: hutSpots.length };
 }
 
 /** Pushes an actor out of circular obstacles (huts / boulders). */

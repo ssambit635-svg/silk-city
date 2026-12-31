@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG, clamp, damp } from '../config';
 import type { Heightfield } from '../world/heightfield';
+import { CAMERA_FAR } from '../world/demdata';
 
 /*
  * Third-person follow camera.
@@ -20,7 +21,9 @@ export class FollowCamera {
   private initialized = false;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.3, 4500);
+    // Far plane: 4500 procedural; DEM mode raises it (12000) so the real
+    // volcano (up to ~8 km away) stays in frame — see world/demdata.ts.
+    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.3, CAMERA_FAR);
   }
 
   /** Forward (horizontal) unit vector the camera is looking along. */

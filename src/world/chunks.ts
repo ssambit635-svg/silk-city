@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { CONFIG, clamp, smoothstep } from '../config';
-import { detailNoise, distToStream, type Heightfield } from './heightfield';
+import { BIOME, DEM_ACTIVE, detailNoise, distToStream, type Heightfield } from './heightfield';
 import { injectHeightFog } from './heightfog';
-import { grassSurface } from '../render/groundMaterials';
+import { distToPath } from './path';
+import { grassSurface, rockSurface, soilSurface } from '../render/groundMaterials';
 import { mulberry32 } from './props';
 import {
   buildBlossomTree,
@@ -91,6 +92,7 @@ const PAL = {
   moss: new THREE.Color('#43633a'),
   rockLight: new THREE.Color('#a39a8c'),
   wetRock: new THREE.Color('#55504a'),
+  pathCentre: new THREE.Color('#6f5b40'),
 };
 const WHITE_TINT = new THREE.Color('#ffffff');
 
@@ -108,7 +110,6 @@ export class ChunkManager {
   readonly stats = { loaded: 0, instances: 0 };
   private root = new THREE.Group();
   private chunks = new Map<string, Chunk>();
-  private terrainMat: THREE.Material;
   private treeSets: Record<TreeKind, Record<TreeLod, TreeBuild[]>>;
   private nearRocks: RockBuild[];
   private farRock: RockBuild;
@@ -122,9 +123,8 @@ export class ChunkManager {
   constructor(private heights: Heightfield, scene: THREE.Scene) {
     scene.add(this.root);
 
-    // One shared scanned-grass material for every chunk (kit surface()),
-    // matte and dull; biome vertex colours tint it by <=15% (see biomeColor).
-    this.terrainMat = grassSurface();
+    // Terrain materials are the shared scanned set (grass/soil/rock from
+    // groundMaterials); biome vertex colours tint them by <=15% (biomeColor).
 
     // Realistic trees (src/world/trees): 3 variants per kind per LOD, built
     // once and shared by every chunk's instanced meshes.
@@ -162,9 +162,13 @@ export class ChunkManager {
     injectHeightFog(oceanMat);
     const ocean = new THREE.Mesh(new THREE.CircleGeometry(4200, 48).rotateX(-Math.PI / 2), oceanMat);
     ocean.position.y = CONFIG.world.waterLevel - 0.06;
+    // DEM mode: terrain.ts already lays a 9.5 km ocean disc; the far-ridge
+    // silhouette is pointless against real 1600 m peaks. Hide both.
+    ocean.visible = !DEM_ACTIVE;
     scene.add(ocean);
 
     this.silhouette = this.buildSilhouette();
+    this.silhouette.visible = !DEM_ACTIVE;
     scene.add(this.silhouette);
   }
 
@@ -222,7 +226,9 @@ export class ChunkManager {
     const cz1 = Math.floor((focus.z + loadR) / size) + 1;
     for (let cz = cz0; cz <= cz1; cz++) {
       for (let cx = cx0; cx <= cx1; cx++) {
-        if (cx >= -halfChunks && cx < halfChunks && cz >= -halfChunks && cz < halfChunks) continue;
+        // Procedural: the central valley mesh covers chunks -4..3. DEM mode:
+        // chunks build the whole 10 km window, central square included.
+        if (!DEM_ACTIVE && cx >= -halfChunks && cx < halfChunks && cz >= -halfChunks && cz < halfChunks) continue;
         const rd = this.rectDist(cx, cz, focus.x, focus.z);
         if (rd > loadR) continue;
         const centerDist = Math.hypot(cx * size + size / 2 - focus.x, cz * size + size / 2 - focus.z);
@@ -326,13 +332,18 @@ export class ChunkManager {
     out.lerp(PAL.moss, smoothstep(water + 3.4, water + 0.7, h) * smoothstep(0.42, 0.72, moist) * 0.5);
     out.multiplyScalar(0.9 + det * 0.18);
     out.lerp(PAL.earth, smoothstep(0.08, 0.3, slope) * 0.65);
-    out.lerp(PAL.scree, smoothstep(0.16, 0.3, slope) * (1 - smoothstep(0.42, 0.58, slope)) * smoothstep(35, 70, h) * 0.7);
-    const rockF = Math.max(smoothstep(0.27, 0.5, slope), smoothstep(50, 92, h) * 0.85);
+    out.lerp(PAL.scree, smoothstep(0.16, 0.3, slope) * (1 - smoothstep(0.42, 0.58, slope)) * smoothstep(BIOME.screeH0, BIOME.screeH1, h) * 0.7);
+    const rockF = Math.max(smoothstep(0.27, 0.5, slope), smoothstep(BIOME.rockH0, BIOME.rockH1, h) * 0.85);
     out.lerp(PAL.rock, rockF);
-    out.lerp(PAL.rockLight, smoothstep(0.42, 0.14, slope) * smoothstep(85, 160, h) * 0.65);
+    out.lerp(PAL.rockLight, smoothstep(0.42, 0.14, slope) * smoothstep(BIOME.crestH0, BIOME.crestH1, h) * 0.65);
     const sd = distToStream(x, z);
     const wetBand = Math.exp(-(sd * sd) / 72);
     out.lerp(PAL.wetRock, wetBand * clamp(rockF * 0.9 + smoothstep(0.16, 0.3, slope) * 0.6, 0, 1) * 0.6);
+    // Dirt path (DEM village connectors; inert in the procedural valley
+    // where chunks never come near a route).
+    const pd = distToPath(x, z);
+    out.lerp(PAL.dryEarth, smoothstep(CONFIG.path.width * 1.5, CONFIG.path.width * 0.6, pd) * 0.75);
+    out.lerp(PAL.pathCentre, smoothstep(CONFIG.path.width, CONFIG.path.width * 0.3, pd) * 0.85);
     out.lerp(WHITE_TINT, CONFIG.ground.vertexTintMix);
   }
 
@@ -365,7 +376,27 @@ export class ChunkManager {
       col.toArray(colors, i * 3);
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const terrain = new THREE.Mesh(geo, this.terrainMat);
+    // Material groups like the central valley: grass / path soil / steep rock.
+    const grassIdx: number[] = [];
+    const soilIdx: number[] = [];
+    const rockIdx: number[] = [];
+    const srcIndex = geo.index!.array;
+    for (let f = 0; f < srcIndex.length; f += 3) {
+      const a = srcIndex[f];
+      const b = srcIndex[f + 1];
+      const c = srcIndex[f + 2];
+      const cxw = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+      const czw = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+      const sAvg = 1 - (nor.getY(a) + nor.getY(b) + nor.getY(c)) / 3;
+      if (sAvg > 0.24) rockIdx.push(a, b, c);
+      else (distToPath(cxw, czw) < CONFIG.path.width * 1.35 ? soilIdx : grassIdx).push(a, b, c);
+    }
+    geo.setIndex([...grassIdx, ...soilIdx, ...rockIdx]);
+    geo.clearGroups();
+    geo.addGroup(0, grassIdx.length, 0);
+    geo.addGroup(grassIdx.length, soilIdx.length, 1);
+    geo.addGroup(grassIdx.length + soilIdx.length, rockIdx.length, 2);
+    const terrain = new THREE.Mesh(geo, [grassSurface(), soilSurface(), rockSurface()]);
     terrain.receiveShadow = true;
     group.add(terrain);
 
@@ -377,13 +408,13 @@ export class ChunkManager {
       const x = originX + rnd() * size;
       const z = originZ + rnd() * size;
       const h = this.heights.heightAt(x, z);
-      if (h < 1.1 || h >= CONFIG.props.treeLineH) continue; // nothing above the rock line
+      if (h < 1.1 || h >= BIOME.treeLine) continue; // nothing above the rock line
       if (this.heights.slopeAt(x, z) > 0.5) continue;
       const moist = this.heights.moistureAt(x, z);
       let accept = clamp((moist - 0.28) * 1.7, 0.03, 1);
-      if (h > 12) accept = Math.max(accept, 0.55); // slope forest is dense
+      if (h > BIOME.forestBase) accept = Math.max(accept, 0.55); // slope forest is dense
       if (rnd() > accept) continue;
-      const pine = h >= CONFIG.props.coniferMinH || (h > 12 && moist > 0.66);
+      const pine = h >= BIOME.coniferMin || (h > BIOME.forestBase && moist > 0.66);
       const kind: TreeKind = pine ? 'pine' : 'blossom';
       trees.push({
         x, z, y: h - 0.06, yaw: rnd() * Math.PI * 2,

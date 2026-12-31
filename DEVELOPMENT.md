@@ -784,6 +784,47 @@ drift readout + phone screenshots still to confirm on the real model.
 screenshot that prompted this pass was the pre-merge state; all eight
 files live in `assets/mixamo/` — no re-upload needed.)
 
+## Phase 1.20 — timber-frame villages + valley from real elevation (real DEM)
+
+Controls/camera/HUD/player/game rules UNCHANGED. Two workstreams:
+
+**Part A — houses** (`src/world/houses.ts`, DEM mode only): four timber-frame
+types (farmhouse/longhouse/cottage/storehouse, ~6x5 m, ~3 m walls) on a 0.44 m
+stone plinth; posts every <=1.8 m, sill/mid/top beams; vertical weathered-plank
+walls (kit surface `weathered_planks`, 2 m tile, world triplanar) with one light
+plaster panel; steep curved roofs with 0.8 m overhang + ridge-end ornaments
+(thatch = procedural canvas strand texture, tile = canvas shingles; variant 1
+tiles show missing-tile underlay patches); sliding wooden doors 2.0x0.9; shoji
+windows (warm paper glow); engawa veranda with railing + stone steps. Props per
+house (stone lantern, firewood stack, barrel, hanging herbs) instanced
+worldwide; soft contact-shadow decals under every house. Villages: 3 clusters
+(5/4/5+ houses) ring dirt courtyards on flattened DEM pads — no floating
+houses; well (village 0) and shrine (village 1) centrepieces; ring fences with
+gaps where the dirt paths enter. Per-house yaw jitter + scale 0.95-1.08 +
+weathering variants (mossy back wall, dark base); neighbours never share a type.
+
+**Part B — real elevation terrain**: Camiguin ASTER GDEM 30 m (see README.md
+attribution) converted offline to `assets/terrain/dem.bin` (int16 LE, metres
+x10, 334x334 px = ~10x10 km at 30 m/px) + `dem.json` (D8 lowest-path river
+polyline, 3 village spots, A* path connectors, peak). At startup
+(`initDemHeightfield` in heightfield.ts, awaited in main.ts) the DEM bakes into
+the same 8 m Heightfield grid: bilinear elevation x `verticalExaggeration`
+(config, default 1.0) + small fBm noise between DEM points + shallow river
+carve (2 m, fades above 350-650 m) + village pad flattening + ocean-apron edge
+feather. 256 m chunks then build ALL terrain (steep faces use the
+`rock_face_03` scan group; flat valley = meadow/dry earth; wet moss+sand near
+the carved river; conifers below the 1220 m treeline, bare rock above; all
+bands soft via BIOME in heightfield.ts). Spawn moves to the river-flank
+village; bound/camera-far rescale for the 10 km window. **Missing/corrupt DEM
+files fall back to the procedural valley + legacy huts with zero behaviour
+change** (verified headless both ways).
+
+Debug overlay: adds `HOUSES built N` (chunk count + draw calls already there).
+Headless checks: parse/apply/bake (peak 1616.9 m, pads <0.2 m relief, river
+carve +4.5 m below bank, chunk streaming ~11.5k instances around spawn, 15
+houses/17 obstacles) + procedural fallback regression (3-group terrain, 9
+legacy huts). In-browser visual pass still to confirm (sandbox has no browser).
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water

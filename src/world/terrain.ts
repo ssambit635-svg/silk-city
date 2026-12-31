@@ -1,9 +1,17 @@
 import * as THREE from 'three';
 import { CONFIG, clamp, smoothstep } from '../config';
-import { detailNoise, distToStream, LAKE, STREAM_POINTS, type Heightfield } from './heightfield';
+import {
+  BIOME,
+  DEM_ACTIVE,
+  detailNoise,
+  distToStream,
+  LAKE,
+  STREAM_POINTS,
+  type Heightfield,
+} from './heightfield';
 import { distToPath } from './path';
 import { injectHeightFog } from './heightfog';
-import { grassSurface, soilSurface } from '../render/groundMaterials';
+import { grassSurface, rockSurface, soilSurface } from '../render/groundMaterials';
 
 /*
  * Terrain mesh with per-vertex biome colours blended by height + slope +
@@ -162,6 +170,7 @@ export function buildTerrain(
   // of the valley gets the grass scan — groups on this single mesh.
   const grassIdx: number[] = [];
   const soilIdx: number[] = [];
+  const rockIdx: number[] = [];
   const srcIndex = geo.index!.array;
   for (let f = 0; f < srcIndex.length; f += 3) {
     const a = srcIndex[f];
@@ -169,18 +178,22 @@ export function buildTerrain(
     const c = srcIndex[f + 2];
     const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
     const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
-    (distToPath(cx, cz) < CONFIG.path.width * 1.35 ? soilIdx : grassIdx).push(a, b, c);
+    // Steep faces get the rock scan (Phase 1.20); path triangles get soil.
+    if (heights.slopeAt(cx, cz) > 0.24) rockIdx.push(a, b, c);
+    else (distToPath(cx, cz) < CONFIG.path.width * 1.35 ? soilIdx : grassIdx).push(a, b, c);
   }
-  geo.setIndex([...grassIdx, ...soilIdx]);
+  geo.setIndex([...grassIdx, ...soilIdx, ...rockIdx]);
   geo.clearGroups();
   geo.addGroup(0, grassIdx.length, 0);
   geo.addGroup(grassIdx.length, soilIdx.length, 1);
-  const mesh = new THREE.Mesh(geo, [grassSurface(), soilSurface()]);
+  geo.addGroup(grassIdx.length + soilIdx.length, rockIdx.length, 2);
+  const mesh = new THREE.Mesh(geo, [grassSurface(), soilSurface(), rockSurface()]);
   mesh.receiveShadow = true;
   scene.add(mesh);
 
   // Water: one big soft disc. (A real shoreline foam pass comes in a later phase.)
-  const waterGeo = new THREE.CircleGeometry(size * 0.72, 48);
+  // DEM mode: the disc must cover the whole 10 km elevation window.
+  const waterGeo = new THREE.CircleGeometry(DEM_ACTIVE ? 9500 : size * 0.72, 48);
   waterGeo.rotateX(-Math.PI / 2);
   const oceanNormal = makeNoiseNormalTexture(128, 1.4, 987654, 160);
   const waterMat = new THREE.MeshPhysicalMaterial({
