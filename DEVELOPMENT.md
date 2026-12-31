@@ -426,6 +426,51 @@ Pending browser check: new canopy look at phone size, and fps/draw calls
 with the denser scene (overlay) — if Android struggles, first lever is
 central full-band radius (300 m), not the grass the user froze.
 
+## Phase 1.13 — dense-card foliage v3 (puffs removed), asset-file clarification
+
+User feedback on Phase 1.12: the solid puff trees read as cartoon balls
+(screenshots: faceted white spheres, pink sausage strands). v2 approach
+abandoned. Also clarified: despite the user's belief, **no 3D asset file
+ever arrived** — `/tmp/arena-coding-uploads/` contains only PNG
+screenshots (reference set + image-1..9), the repo has no `.glb`/`.obj`,
+the kit `model()` map has no tree slug, and the two old zips in the repo
+root are unrelated anime-character models (Goku FBX, Gojo Blend). If the
+user re-attaches an actual `.glb`, it can be swapped into the three
+builder functions in `src/world/trees/index.ts` (scatter/LOD/instancing
+code unchanged) — GLTFLoader via `three/addons`, normalize to ~10 m,
+tag meshes by kind/variant and hot-swap geometry/materials preserving
+instance matrices.
+
+Until then the trees use the established game-foliage technique at the
+correct scale (the v1 failure was oversized, sparse-textured cards):
+
+- **Blossom**: 850 crossed clusters (3 quads each) of 0.32–0.58 m cards;
+  canvas texture packs ~125 small five-petal flowers + buds on a leafy
+  backing with a soft, irregular alpha silhouette and sparse rim — crown
+  reads as a soft photographic mass with sky gaps. Full ≈ 7.4k tris.
+- **Weeping**: 72 anchors; each strand is two crossed tapered ribbons
+  with a raceme canvas texture (~950 tiny purple blooms, lighter at top,
+  deep violet at the tip, green flecks at the crown end) and pendulum
+  wind (sway grows toward the tip); 420 dense leaf-cluster cards
+  (textured, not solid quads) through the crown.
+- **Pine**: 15 rings × 12 positions × crossed drooping needle-spray
+  cards (420-stroke canvas texture).
+- Limbs unchanged (tapered tubes + kit bark scan), trees kept big
+  (authored 9–13 m wide canopies; instance scale 0.95–1.6 from 1.12).
+  Far LODs remain coarse solid puffs (technique invisible at 150 m+).
+- Grass untouched again (user-frozen): 12,000 tufts, same geometry/
+  shader; wildflowers 1,000.
+
+Verified headless (27/27): groups blossom/pine 2, weeping 3 (far 2);
+blossom full 22,125 verts h=10.3 m, weeping full 10,845 h=9.2 w=13.3,
+pine full 4,446 h=10.5; grass/tuft checks identical to 1.12; 36 chunks /
+8,189 instances. `tsc` clean, build passes.
+
+Pending (browser, user's phone): v3 canopy look close-up and density at
+distance; fps/draw calls with 12k grass + dense trees. If close-up cards
+still read flat, next lever is card count/size balance, NOT a return to
+puffs.
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water

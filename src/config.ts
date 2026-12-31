@@ -90,13 +90,16 @@ export const CONFIG = {
   },
   veg: {
     // Realistic vegetation rebuild (src/world/trees|grass|rocks).
-    // Trees are solid 3D geometry (foliage puffs on tube limbs — no cards):
-    blossomPuffsFull: 72, // 3D blossom puffs per full tree (sparse at crown rim)
-    blossomPuffsMid: 44,
-    weepingStrandsFull: 56, // hanging 3D strand-puff chains (spec 40–80 strands)
-    weepingStrandsMid: 34,
-    pineTiersFull: 9, // flattened 3D tier puffs stacked up the trunk
-    pineTiersMid: 6,
+    // Trees: dense small alpha-textured cards over tube limbs (industry
+    // foliage technique) — many tiny cards, sparse at crown rims:
+    blossomClustersFull: 850, // crossed blossom-card clusters per full tree
+    blossomClustersMid: 380,
+    weepingStrandsFull: 72, // hanging raceme ribbons per weeping tree (spec 40–80)
+    weepingStrandsMid: 48,
+    leafCardsFull: 420, // green leaf cards mingled in the weeping crown
+    leafCardsMid: 220,
+    pineRingsFull: 15, // drooping needle-card rings
+    pineRingsMid: 10,
     grassHeightMin: 0.55, // metres, shortest blade in a tuft
     grassHeightMax: 1.15, // metres, tallest blade in a tuft
     wildflowerEvery: 12, // ~1 flowering sprig per this many tufts
