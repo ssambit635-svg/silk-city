@@ -26,7 +26,10 @@ src/
     terrain.ts         terrain mesh (biome vertex colours) + water plane
     props.ts           instanced trees/rocks, huts, circle obstacles
     sky.ts             sky dome shader, sun + hemisphere light, day/night, HDRI env, cloud decks
-    heightfog.ts       height/valley/stream fog shader patch (world/heightfog)
+    heightfog.ts       height/valley/stream fog shader patch (world/heightfog; dormant without scene.fog)
+  render/
+    kit/               vendored realism kit (look.js used; sculpt/steel/person/car extracted for later phases)
+    groundMaterials.ts shared scanned ground materials (one per surface type, whole world)
     post.ts            cinematic chain: bloom + grade + OutputPass, low-end auto-fallback
     chunks.ts          streaming outer world beyond the valley (256 m chunks, seeded)
   player/
@@ -263,6 +266,53 @@ world streams in **256 m chunks** (`world/chunks.ts`, `CONFIG.chunks`):
   gradient instead of alternating strand bands.
 - **Debug overlay** gained loaded-chunk and visible-instance counts
   (`CHUNKS loaded N · instances M`).
+
+## Realism kit pipeline (Phase 1.10)
+
+Rendering/lighting only — player character, controls, camera rig logic,
+HUD, game rules, physics and chunk/world code are untouched.
+
+- **Kit vendored**: `src/render/kit/{look,sculpt,steel,person,car}.js` are the
+  original files from github.com/junaedkhandakar/game-dev-skill (kit code free
+  to use/modify commercially; Poly Haven/ambientCG scans CC0, three MIT),
+  copied byte-for-byte — not retyped. Only `look.js` is wired in this pass
+  (`look.d.ts` adds types). `docs/make-it-realistic.md` was not present in the
+  repo at implementation time, so the kit was taken from its source repo.
+- **Renderer**: `antialias:false` (Look's target carries 4× MSAA), pixel
+  ratio ≤2 desktop / ≤1.5 mobile. The old grade/bloom EffectComposer chain
+  (`CONFIG.post`) is replaced by kit `Look` (contact AO, volumetric height
+  fog + shafts, bloom, flare, AgX out); cost shows as `POST look N ms`.
+  Perf levers if slow, in order: shadow map size → Look steps → pixel ratio.
+- **Sky/sun**: `sky('table_mountain_2_puresky', {to:-2.3562, sunPower:2.5,
+  shadow:45})` — sun ~7° up in the photo, placed front-left (north-west) of
+  the start view, matching measured shadows; `sun.follow(player)` every
+  frame; gradient dome/sun-disc/procedural env/cloud decks removed. Scans
+  load live from Poly Haven in dev; final build packs `assets.js` (<25 MB).
+- **Ground**: kit `surface()` world-scale scans — `grass_ground` (meadow +
+  all chunk terrain) and `farm_soil` (dirt-path triangles on the valley
+  mesh), one shared material instance per type; biome vertex colours fade
+  85% to white (≤15% tint) so grass stays dull, not saturated.
+- **Look values**: exposure 1.05, contrast 1.25, saturation 1.0, bloom 0.12,
+  flare 0.6, fog 0.0012, fogTop 40, fogColor '#fff', steps 12, ao 1,
+  aoSize 0.7 (all in `CONFIG.look`).
+
+**look.check status**: wired in `LookPost.render` — runs once after the
+first frame against the player (`person:true`), logs to console and
+exposes `window.__lookCheck`. It could not be executed in the build
+sandbox (no WebGL browser; Poly Haven unreachable from the sandbox
+network), so the browser result is pending first user run. Known items
+to expect/verify there (kit rules say player 1.75 m; our frozen placeholder
+is ~1.9 m with hat, and the start view sees its shaded back against the
+front-left sun — if `HERO DULL`/`HERO TOO DARK` fires, round-2 fixes are
+sun azimuth/exposure in `CONFIG.kit`/`CONFIG.look`, not character changes).
+Offline, the sky falls back to a dim hemisphere fill and ground scans
+simply stay untextured until the network returns.
+
+**Blender note**: no Blender binary exists in the sandbox (checked), and
+the instruction file's intended route is scanned assets, so the
+environment is built from CC0 photogrammetry scans via the kit rather
+than .blend files. A Blender bake (huts/hero rocks → GLB) remains possible
+as a later phase without touching gameplay code.
 
 ## Phase 1 scope (done criteria)
 

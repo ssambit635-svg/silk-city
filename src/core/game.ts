@@ -7,7 +7,7 @@ import { buildTerrain } from '../world/terrain';
 import { buildProps, type CircleObstacle } from '../world/props';
 import { buildGrass, buildFlowers, type GrassField, type FlowerField } from '../world/grass';
 import { Sky } from '../world/sky';
-import { CinematicPost } from '../world/post';
+import { LookPost } from '../world/post';
 import { ChunkManager } from '../world/chunks';
 import { Player } from '../player/player';
 import { Horse } from '../horse/horse';
@@ -34,7 +34,7 @@ export class Game {
   private flowers: FlowerField;
   private terrain: { update: (dt: number) => void };
   private chunks: ChunkManager;
-  private post: CinematicPost;
+  private post: LookPost;
   private debug: DebugOverlay;
 
   private clock = new THREE.Clock();
@@ -51,13 +51,14 @@ export class Game {
   private tmpFocus = new THREE.Vector3();
 
   constructor(private canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    // Kit pipeline: no canvas MSAA (antialias:false) — the Look target carries 4x MSAA.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, CONFIG.render.pixelRatioMax));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap; // softer golden-hour shadows
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; // sRGB out via OutputPass when post is on
-    this.renderer.toneMappingExposure = CONFIG.post.exposure;
+    this.renderer.toneMappingExposure = CONFIG.look.exposure; // Look re-applies AgX + exposure itself
 
     this.heights = new Heightfield();
     this.terrain = buildTerrain(this.heights, this.scene);
@@ -67,8 +68,7 @@ export class Game {
     this.flowers = buildFlowers(this.heights, this.scene);
     this.chunks = new ChunkManager(this.heights, this.scene);
 
-    this.sky = new Sky(this.scene, this.renderer);
-    this.sky.bindFog(this.scene);
+    this.sky = new Sky(this.scene);
 
     this.player = new Player(this.heights);
     this.horse = new Horse(this.heights, CONFIG.spawn.x + 7, CONFIG.spawn.z - 5, Math.PI * 0.82);
@@ -77,12 +77,13 @@ export class Game {
 
     this.input = new Input(canvas);
     this.follow = new FollowCamera(window.innerWidth / window.innerHeight);
-    this.post = new CinematicPost(
+    this.post = new LookPost(
       this.renderer,
       this.scene,
       this.follow.camera,
       window.innerWidth,
       window.innerHeight,
+      () => this.sky.sun, // kit sun arrives async with the sky HDR
     );
     this.debug = new DebugOverlay(document.getElementById('debug')!);
     this.input.onToggleDebug = () => this.debug.toggle();
@@ -183,7 +184,7 @@ export class Game {
         fps: this.fpsEma,
         drawCalls: this.renderer.info.render.calls,
         postMs: this.post.active ? this.post.costMs : undefined,
-        postLabel: this.post.bloomEnabled ? 'grade+bloom' : 'grade only',
+        postLabel: this.post.bloomEnabled ? 'look' : 'look (no bloom)',
         chunks: this.chunks.stats.loaded,
         instances: this.chunks.stats.instances + CONFIG.grass.count,
         speed,
@@ -195,7 +196,7 @@ export class Game {
       });
     }
 
-    this.post.render(this.scene, this.follow.camera);
+    this.post.render(this.scene, this.follow.camera, this.player.group); // look.check(player) after frame 1
   };
 
   dispose() {

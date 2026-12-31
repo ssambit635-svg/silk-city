@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CONFIG, clamp, smoothstep } from '../config';
 import { detailNoise, distToStream, type Heightfield } from './heightfield';
 import { injectHeightFog } from './heightfog';
-import { makeNoiseNormalTexture } from './terrain';
+import { grassSurface } from '../render/groundMaterials';
 import {
   broadleafA,
   broadleafMid,
@@ -83,6 +83,7 @@ const PAL = {
   rockLight: new THREE.Color('#a39a8c'),
   wetRock: new THREE.Color('#55504a'),
 };
+const WHITE_TINT = new THREE.Color('#ffffff');
 const FLOWER_PALETTE = ['#6b9aff', '#ff9a3d', '#ffffff', '#ff5a4a', '#ff9ecf', '#ffd75e'].map(
   (c) => new THREE.Color(c),
 );
@@ -113,16 +114,9 @@ export class ChunkManager {
   constructor(private heights: Heightfield, scene: THREE.Scene) {
     scene.add(this.root);
 
-    const chunkNormal = makeNoiseNormalTexture(128, 2.0, 777001, 64);
-    this.terrainMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      normalMap: chunkNormal,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      roughness: 0.96,
-      metalness: 0,
-      envMapIntensity: 0.4,
-    });
-    injectHeightFog(this.terrainMat);
+    // One shared scanned-grass material for every chunk (kit surface()),
+    // matte and dull; biome vertex colours tint it by <=15% (see biomeColor).
+    this.terrainMat = grassSurface();
 
     this.propMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -304,6 +298,7 @@ export class ChunkManager {
     const water = CONFIG.world.waterLevel;
     if (h < water) {
       out.copy(PAL.sand).lerp(PAL.seabed, smoothstep(-0.4, -3.5, h));
+      out.lerp(WHITE_TINT, CONFIG.ground.vertexTintMix);
       return;
     }
     out.copy(PAL.grassDry).lerp(PAL.grassLush, clamp(moist * 1.5 - 0.15, 0, 1));
@@ -320,6 +315,7 @@ export class ChunkManager {
     const sd = distToStream(x, z);
     const wetBand = Math.exp(-(sd * sd) / 72);
     out.lerp(PAL.wetRock, wetBand * clamp(rockF * 0.9 + smoothstep(0.16, 0.3, slope) * 0.6, 0, 1) * 0.6);
+    out.lerp(WHITE_TINT, CONFIG.ground.vertexTintMix);
   }
 
   private buildChunk(cx: number, cz: number, band: Band) {

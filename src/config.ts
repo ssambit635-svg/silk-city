@@ -118,19 +118,41 @@ export const CONFIG = {
     wetStrength: 0.85,
     waterEnvIntensity: 1.25,
   },
-  post: {
-    enabled: true, // cinematic grade + bloom switch (config-only toggle)
-    strength: 1, // 0..1 grade strength; 0 = neutral pass-through grade
-    bloom: true,
-    bloomStrength: 0.18, // gentle: the sun disc must not wash out the horizon
-    bloomThreshold: 1.0, // only true HDR highlights (sun core, water glints) bloom
-    bloomRadius: 0.35,
-    exposure: 1.12, // ACES exposure (OutputPass reads the renderer exposure)
-    autoDisableBloomOnLowEnd: true, // weak phones/tablets: grade only, no bloom
-    lowEndPixelRatioMax: 1.3,
+  kit: {
+    // Realism kit (src/render/kit/look.js, vendored from junaedkhandakar/game-dev-skill).
+    // Live CC0 Poly Haven scans during development; packed assets.js (<25 MB) for the final build.
+    skySlug: 'table_mountain_2_puresky', // pure-sky HDR, sun ~7 deg in the photo
+    sunTo: -2.3562, // azimuth rad (-135 deg = north-west): front-left of the start view
+    sunPower: 2.5,
+    shadowExtent: 45, // metres half-extent of the sun shadow camera
+  },
+  look: {
+    enabled: true,
+    exposure: 1.05,
+    contrast: 1.25,
+    saturation: 1.0,
+    bloom: 0.12,
+    flare: 0.6,
+    fog: 0.0012,
+    fogTop: 40,
+    fogColor: '#fff', // as photographed from the sky HDR horizon
+    steps: 12, // volumetric shaft march steps (perf lever #2 after shadow map)
+    ao: 1,
+    aoSize: 0.7,
+    vignette: 0.25,
+    grain: 0.035,
+    warm: 0,
+  },
+  ground: {
+    grassSlug: 'grass_ground', // Poly Haven CC0 scan, world-scale via kit surface()
+    soilSlug: 'farm_soil',
+    metres: 2, // texture tile size in metres (1 unit = 1 metre)
+    tint: '#f3efe6', // <=15% tint: near-white so scans stay dull, not saturated
+    vertexTintMix: 0.85, // biome vertex colours fade 85% to white over the scan
   },
   render: {
-    pixelRatioMax: 2,
+    pixelRatioMax: 2, // desktop
+    mobilePixelRatioMax: 1.5, // kit spec: antialias off, MSAA in the Look target instead
   },
 } as const;
 
