@@ -24,6 +24,62 @@ export const CONFIG = {
     jumpVelocity: 6.4,
     turnRate: 14, // rad/s facing damp on foot
   },
+  playerAnim: {
+    // Samurai character + locomotion (src/player/player.ts). EVERY animation
+    // value lives here: gait strides/duty, leans, arm swing, IK reach, cloth
+    // lag, blink/gaze timing. The movement physics in CONFIG.player (speeds,
+    // accel, gravity, jump) is unchanged — the gait phase is driven by the
+    // distance actually travelled so planted feet do not slide.
+    detail: 2.5, // kit person() sculpt resolution (tris budget ~15k total)
+    blendTime: 0.25, // state-blend seconds (idle<->walk<->sprint, land settle)
+    walkStride: 2.2, // metres travelled per full gait cycle (2 steps)
+    sprintStride: 3.55,
+    dutyWalk: 0.28, // fraction of cycle a foot spends planted (jog-like: the
+    dutySprint: 0.19, // game walk speed 4.4 m/s is already a jog)
+    stepHeightWalk: 0.09, // swing-foot ground clearance (m)
+    stepHeightSprint: 0.24,
+    stanceWidth: 0.115, // half distance between planted feet (m)
+    ankleHeight: 0.09, // ankle joint height above ground when flat (m)
+    turnStepRadius: 0.38, // yaw travel converted to gait distance per radian
+    settlePhaseSpeed: 1.15, // m/s of phase advance while stopping mid-swing
+    counterRotate: 0.105, // shoulder-vs-hip counter-rotation (rad ≈ 6°)
+    leanWalk: 0.05, // torso forward lean (rad)
+    leanSprint: 0.20, // ≈11° at sprint
+    armSwingWalk: 0.5, // shoulder swing amplitude (rad)
+    armSwingSprint: 0.38,
+    armLag: 0.35, // arm swing phase lag behind the legs (rad)
+    elbowWalk: -0.38, // forearm bend (negative = forward/up)
+    elbowSprint: -1.42, // ≈81° at sprint
+    hipDropWalk: 0.045, // hip height drop over the stance leg (m)
+    hipDropSprint: 0.075,
+    breathPeriod: 4, // seconds per breath cycle
+    breathRise: 0.022, // chest rise (m)
+    landDip: 0.075, // hip dip on landing (m)
+    landTime: 0.22, // landing recovery seconds
+    blinkMin: 2, blinkMax: 6, // seconds between blinks
+    blinkDuration: 0.12, // seconds closed
+    eyeCameraRange: 5, // within this distance (m) the eyes seek the camera
+    footKey: 'KeyV', // dev key: foot positions + drift in the debug overlay
+  },
+  mixamo: {
+    // External Mixamo character + in-place clips (src/player/mixamo.ts).
+    // Files live in assets/mixamo/ (see assets/mixamo/README.md for the
+    // exact expected names). If anything fails to load, the procedural
+    // samurai stays as the visible fallback — the game never breaks.
+    modelHeight: 1.8, // metres; the GLB is auto-scaled to this height
+    crossfade: 0.2, // seconds between animation states
+    idleMaxSpeed: 0.3, // m/s below this = idle (or turn-in-place)
+    walkMaxSpeed: 2.5, // m/s below this = walk
+    runMaxSpeed: 5.5, // m/s below this = run; above (+Shift) = sprint
+    turnYawThreshold: 0.35, // rad of wish-vs-facing error that triggers a turn clip
+    clipSpeedWalk: 1.4, // nominal in-place speed of the walk clip (m/s)
+    clipSpeedRun: 3.4, // nominal speed of the run clip (Sprint.fbx slowed)
+    clipSpeedSprint: 5.4, // nominal speed of the sprint clip (m/s)
+    playbackRateMin: 0.55,
+    playbackRateMax: 1.7,
+    idleTrimStart: 0.55, // Fight-Idle->Standing clip: keep the standing tail
+    ikGroundRayLength: 4, // metres below a foot bone searched for terrain
+  },
   horse: {
     walkSpeed: 2.6,
     trotSpeed: 7.2,
@@ -54,8 +110,8 @@ export const CONFIG = {
     extent: 95, // orthographic half-extent around the focus point
   },
   props: {
-    trees: 2200,
-    rocks: 280,
+    trees: 3000, // valley filled with trees far and wide
+    rocks: 340,
     shrubs: 650, // bushes at the mountain base / forest edge
     berryShrubs: 130, // red-berry bushes near the valley floor
     treeLineH: 95, // above this height: bare rock, no trees
@@ -73,18 +129,34 @@ export const CONFIG = {
   },
   spawn: { x: 0, z: 74 }, // village plateau
   grass: {
-    // Scale rule: blades are real-world sized — tuft height 0.3..0.9 units
-    // against the 1.8-unit player. Geometry carries the curve; instances vary it.
-    count: 7200, // instanced tufts in the pool around the player
-    bladesPerTuft: 13, // many blades per tuft: meadow carpet, not spikes
-    radius: 120, // metres; no grass beyond this
-    denseRadius: 70, // full density inside this; thins out smoothly to radius
-    resscatterDistance: 30, // re-scatter when the player moves this far (m)
-    windStrength: 0.24, // shader sway amplitude
+    // Tall wild grass (src/world/grass): curved tapered blades 0.55–1.15 m,
+    // straw-yellow tips over olive bases, instanced tufts pooled around the
+    // player. Density is full inside denseRadius and thins (shader fade) to
+    // zero at radius; far tufts recycle behind the player as they travel.
+    count: 16000, // instanced tufts — dense enough that bare ground barely shows
+    bladesPerTuft: 11, // curved blades per tuft
+    radius: 80, // metres; grass density reaches zero here
+    denseRadius: 42, // full density inside this; thins smoothly to radius
+    resscatterDistance: 26, // recycle far tufts when the player moves this far (m)
+    windStrength: 0.24, // shader sway amplitude (legacy knob, see grass.ts)
     windSpeed: 1.4, // shader sway speed multiplier
     playerBendRadius: 1.5, // blades bend aside within this distance of the player (m)
-    playerBendStrength: 0.45, // how far blades lean away when brushed
+    playerBendStrength: 0.5, // how far blades lean away when brushed
     barePathDistance: 2.8, // no grass this close to the dirt path (m)
+  },
+  veg: {
+    // Realistic vegetation rebuild (src/world/trees|grass|rocks).
+    // Trees: dense small alpha-textured cards over tube limbs (industry
+    // foliage technique) — many tiny cards, sparse at crown rims:
+    blossomClustersFull: 850, // crossed blossom-card clusters per full tree
+    blossomClustersMid: 380,
+    pineRingsFull: 15, // drooping needle-card rings
+    pineRingsMid: 10,
+    grassHeightMin: 0.85, // metres, shortest blade in a tuft (tall meadow grass)
+    grassHeightMax: 1.65, // metres, tallest blade in a tuft
+    wildflowerEvery: 12, // ~1 flowering sprig per this many tufts
+    treeFullM: 60, // player-distance tree LOD: full detail inside this (chunks)
+    treeMidM: 150, // simplified 3D crown to here; coarse puffs beyond
   },
   flowers: {
     clumps: 90, // flower patches scattered on grassland (static, island-wide)
@@ -118,19 +190,61 @@ export const CONFIG = {
     wetStrength: 0.85,
     waterEnvIntensity: 1.25,
   },
-  post: {
-    enabled: true, // cinematic grade + bloom switch (config-only toggle)
-    strength: 1, // 0..1 grade strength; 0 = neutral pass-through grade
-    bloom: true,
-    bloomStrength: 0.18, // gentle: the sun disc must not wash out the horizon
-    bloomThreshold: 1.0, // only true HDR highlights (sun core, water glints) bloom
-    bloomRadius: 0.35,
-    exposure: 1.12, // ACES exposure (OutputPass reads the renderer exposure)
-    autoDisableBloomOnLowEnd: true, // weak phones/tablets: grade only, no bloom
-    lowEndPixelRatioMax: 1.3,
+  kit: {
+    // Realism kit (src/render/kit/look.js, vendored from junaedkhandakar/game-dev-skill).
+    // Live CC0 Poly Haven scans during development; packed assets.js (<25 MB) for the final build.
+    skySlug: 'table_mountain_2_puresky', // pure-sky HDR, sun ~7 deg in the photo
+    sunTo: -2.3562, // azimuth rad (-135 deg = north-west): front-left of the start view
+    sunPower: 2.5,
+    shadowExtent: 45, // metres half-extent of the sun shadow camera
+  },
+  look: {
+    enabled: true,
+    exposure: 1.05,
+    contrast: 1.25,
+    saturation: 1.0,
+    bloom: 0.12,
+    flare: 0.6,
+    fog: 0.0012,
+    fogTop: 40,
+    fogColor: '#fff', // as photographed from the sky HDR horizon
+    steps: 12, // volumetric shaft march steps (perf lever #2 after shadow map)
+    ao: 1,
+    aoSize: 0.7,
+    vignette: 0.25,
+    grain: 0.035,
+    warm: 0,
+  },
+  quality: {
+    // Performance presets (src/core/quality.ts, P key cycles live).
+    // RULE (Phase 1.16, after the 1.15 visual regression): a preset may ONLY
+    // change instance count, draw distance (grass fade), shadow size, and
+    // pixel ratio. Tree shape/crown, grass blades and ground material are
+    // IDENTICAL on every preset — low looks the same as high, just sparser
+    // and shorter-ranged. HIGH = the approved Phase 1.14 look exactly.
+    low: {
+      pixelRatio: 1.0, shadowMap: 1024,
+      grassTufts: 2400, grassFadeNear: 16, grassFadeFar: 30, chunkStride: 3,
+    },
+    medium: {
+      pixelRatio: 1.25, shadowMap: 2048,
+      grassTufts: 8000, grassFadeNear: 30, grassFadeFar: 45, chunkStride: 1,
+    },
+    high: {
+      pixelRatio: 1.5, shadowMap: 2048,
+      grassTufts: 16000, grassFadeNear: 42, grassFadeFar: 80, chunkStride: 1,
+    },
+  },
+  ground: {
+    grassSlug: 'grass_ground', // Poly Haven CC0 scan, world-scale via kit surface()
+    soilSlug: 'farm_soil',
+    metres: 2, // texture tile size in metres (1 unit = 1 metre)
+    tint: '#f3efe6', // <=15% tint: near-white so scans stay dull, not saturated
+    vertexTintMix: 0.85, // biome vertex colours fade 85% to white over the scan
   },
   render: {
-    pixelRatioMax: 2,
+    pixelRatioMax: 2, // desktop
+    mobilePixelRatioMax: 1.5, // kit spec: antialias off, MSAA in the Look target instead
   },
 } as const;
 

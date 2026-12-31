@@ -26,7 +26,10 @@ src/
     terrain.ts         terrain mesh (biome vertex colours) + water plane
     props.ts           instanced trees/rocks, huts, circle obstacles
     sky.ts             sky dome shader, sun + hemisphere light, day/night, HDRI env, cloud decks
-    heightfog.ts       height/valley/stream fog shader patch (world/heightfog)
+    heightfog.ts       height/valley/stream fog shader patch (world/heightfog; dormant without scene.fog)
+  render/
+    kit/               vendored realism kit (look.js used; sculpt/steel/person/car extracted for later phases)
+    groundMaterials.ts shared scanned ground materials (one per surface type, whole world)
     post.ts            cinematic chain: bloom + grade + OutputPass, low-end auto-fallback
     chunks.ts          streaming outer world beyond the valley (256 m chunks, seeded)
   player/
@@ -263,6 +266,487 @@ world streams in **256 m chunks** (`world/chunks.ts`, `CONFIG.chunks`):
   gradient instead of alternating strand bands.
 - **Debug overlay** gained loaded-chunk and visible-instance counts
   (`CHUNKS loaded N · instances M`).
+
+## Realism kit pipeline (Phase 1.10)
+
+Rendering/lighting only — player character, controls, camera rig logic,
+HUD, game rules, physics and chunk/world code are untouched.
+
+- **Kit vendored**: `src/render/kit/{look,sculpt,steel,person,car}.js` are the
+  original files from github.com/junaedkhandakar/game-dev-skill (kit code free
+  to use/modify commercially; Poly Haven/ambientCG scans CC0, three MIT),
+  copied byte-for-byte — not retyped. Only `look.js` is wired in this pass
+  (`look.d.ts` adds types). `docs/make-it-realistic.md` was not present in the
+  repo at implementation time, so the kit was taken from its source repo.
+- **Renderer**: `antialias:false` (Look's target carries 4× MSAA), pixel
+  ratio ≤2 desktop / ≤1.5 mobile. The old grade/bloom EffectComposer chain
+  (`CONFIG.post`) is replaced by kit `Look` (contact AO, volumetric height
+  fog + shafts, bloom, flare, AgX out); cost shows as `POST look N ms`.
+  Perf levers if slow, in order: shadow map size → Look steps → pixel ratio.
+- **Sky/sun**: `sky('table_mountain_2_puresky', {to:-2.3562, sunPower:2.5,
+  shadow:45})` — sun ~7° up in the photo, placed front-left (north-west) of
+  the start view, matching measured shadows; `sun.follow(player)` every
+  frame; gradient dome/sun-disc/procedural env/cloud decks removed. Scans
+  load live from Poly Haven in dev; final build packs `assets.js` (<25 MB).
+- **Ground**: kit `surface()` world-scale scans — `grass_ground` (meadow +
+  all chunk terrain) and `farm_soil` (dirt-path triangles on the valley
+  mesh), one shared material instance per type; biome vertex colours fade
+  85% to white (≤15% tint) so grass stays dull, not saturated.
+- **Look values**: exposure 1.05, contrast 1.25, saturation 1.0, bloom 0.12,
+  flare 0.6, fog 0.0012, fogTop 40, fogColor '#fff', steps 12, ao 1,
+  aoSize 0.7 (all in `CONFIG.look`).
+
+**look.check status**: wired in `LookPost.render` — runs once after the
+first frame against the player (`person:true`), logs to console and
+exposes `window.__lookCheck`. It could not be executed in the build
+sandbox (no WebGL browser; Poly Haven unreachable from the sandbox
+network), so the browser result is pending first user run. Known items
+to expect/verify there (kit rules say player 1.75 m; our frozen placeholder
+is ~1.9 m with hat, and the start view sees its shaded back against the
+front-left sun — if `HERO DULL`/`HERO TOO DARK` fires, round-2 fixes are
+sun azimuth/exposure in `CONFIG.kit`/`CONFIG.look`, not character changes).
+Offline, the sky falls back to a dim hemisphere fill and ground scans
+simply stay untextured until the network returns.
+
+**Blender note**: no Blender binary exists in the sandbox (checked), and
+the instruction file's intended route is scanned assets, so the
+environment is built from CC0 photogrammetry scans via the kit rather
+than .blend files. A Blender bake (huts/hero rocks → GLB) remains possible
+as a later phase without touching gameplay code.
+
+## Phase 1.11 — realistic vegetation & rocks (trees/grass/rocks rebuild)
+
+Replaced the cartoon primitives (icosahedron canopies, cone grass, smooth
+sphere rocks) with original procedural components in `src/world/trees/`,
+`src/world/grass/` (rewritten) and `src/world/rocks/`. Lighting/HDR sky/fog
+and the kit `Look` pipeline are untouched, as are player, controls, camera
+rig, HUD and game rules.
+
+- **Trees**: tapered bent tube limbs (3 branching levels, kit `pine_bark`
+  scan, dark twisted read). Blossom: ~400 crossed alpha-tested blossom
+  cards per tree (original canvas texture, 12–20 five-petal flowers with
+  darker pink centres on white/pale-pink, sparse at the rim so sky shows
+  through). Weeping purple: 64 hanging strand ribbons (#8a4fc4→#c58ae0)
+  with soft green leaf cards between. Pine: 16 drooping needle-card rings
+  on a thin trunk. 3 variants per type, scale 0.7–1.4, random yaw. LODs:
+  full / mid (fewer cards) / crossed silhouette billboards. Chunk bands are
+  now player-distance: full <60 m, mid <150 m (`CONFIG.veg`); the static
+  central-valley props keep their 300/620 m bands. Crown sway runs on a
+  shared shader clock (`updateTreeWind`, driven from game.ts); trees use
+  alpha-tested depth materials so card shadows aren't solid quads. No
+  exposed spheres/cones — primitives are always covered by cards/limbs.
+- **Grass**: 7,200 instanced tufts × 9 curved tapered 3-segment blades
+  (0.55–1.15 m, straw-yellow tips over olive bases, occasional pale patch),
+  pooled around the player in ONE InstancedMesh. Full density inside 25 m,
+  dither-fade thinning to zero at 62 m in the shader; only tufts beyond
+  48 m recycle (into the fade ring) as the player travels, so the ground
+  underfoot never pops. Vertex-shader wind: travelling gust wave + fast
+  local flutter; blades bend away from the player within ~1.5 m. White
+  wildflower sprigs (3 thin stems, 5-petal heads, yellow centres) at ~1 per
+  12 tufts = 600 instances, same wind/fade. Placement avoids the dirt path,
+  water, steep slopes and obstacle footprints. A player-following pool is
+  used instead of per-chunk instances on purpose: walking-density grass in
+  static per-chunk scatters would need hundreds of thousands of instances;
+  the pool guarantees the same density/fade rules everywhere, and tuft +
+  flower counts are included in the debug overlay's instance total.
+- **Rocks**: noise-displaced boulders at real size (1–3 m, half-sunk so
+  ~1/3 is buried) with moss vertex-painted on upward faces and the kit
+  `rock_face_03` CC0 scan; squashed far chunks for steep slope outcrops;
+  2–4 small stones scattered at every boulder base. Deterministic
+  procedural geometry is the baseline (no network dependency, identical in
+  headless tests). The kit's scanned `model('boulder_01')` / `model('rock_07')`
+  GLBs are deliberately NOT the baseline — they stream over the network and
+  would break the offline deterministic build; swapping them in later is a
+  drop-in at the rocks module if desired.
+
+Deviation/constraint notes:
+- No Blender binary in the sandbox (unchanged from the Phase 1.10 note):
+  everything above is procedural Three.js geometry + original canvas
+  textures + CC0 kit scans. No photo/screenshot/game asset was copied.
+- `look.check(player, {person:true})` remains pending a real browser run
+  (sandbox has no WebGL; Poly Haven unreachable from here). New pending
+  browser checks from this phase: blossom/weeping silhouettes and grass
+  readability at phone size, draw calls (target <400; the overlay shows
+  live calls + instance totals), and 30 fps on mid-range Android.
+
+Verified headless (tsx harness, 27/27): spawn height 2.20 m unchanged; all
+3 tree kinds × 3 LODs build grouped, finite geometry (blossom full
+11,625 verts ≈ 3.9k tris, weeping full 3 groups incl. leaves, pine rings
+top out at 8.4 m); deterministic boulder/moss/stone geometry; tuft = 162
+verts, maxY 0.95 m; wildflower sprig = 189 verts; central props build 15
+tree instanced meshes + 9 rock/moss meshes, 122 obstacles; grass pool
+recycles around a travelled focus; outer chunks at the south focus:
+36 loaded / 7,056 instances / 205 chunk tree meshes. `tsc --noEmit`
+clean, `npm run build` passes.
+
+## Phase 1.12 — solid 3D trees (cards removed), denser world
+
+User feedback on Phase 1.11: the card-based trees read as glitchy flat
+quads up close (screenshot of a weeping tree: solid green squares, thin
+confetti strands), the world felt sparse, and trees should be bigger.
+The grass was explicitly approved and frozen.
+
+**Asset note**: no 3D asset file actually arrived — the uploads folder
+contained only PNG screenshots, and the vendored kit's `model()` map has
+no tree slug. So instead of an external asset, all card trees were
+removed and replaced with **solid 3D procedural trees** (below). If a
+real GLB is uploaded later, it drops into `src/world/trees/index.ts` at
+the builder functions without touching scatter/LOD code.
+
+- **Trees rebuilt as pure 3D geometry** (canvas card textures, silhouette
+  billboards and alpha-tested shadow hacks deleted):
+  - Limbs: tapered bent tubes, 3 levels, kit `pine_bark` scan (unchanged).
+  - Canopy: noise-displaced icosahedron puffs (detail-1 for full LOD,
+    detail-0 for mid/far) with per-vertex shading — blossom clusters
+    (72 puffs, white→pale-pink, darker pink cores, sparse rim, ~8k tris),
+    weeping crown puffs (green) + 56 hanging chains of elongated purple
+    3D puffs (#c58ae0→#8a4fc4), pine tier puffs (9 flattened tiers +
+    drooping ring puffs, ~2k tris). Far LOD = coarse solid puffs on a
+    simple skeleton (no billboard cards anywhere).
+  - One shared vertex-coloured foliage material (height-weighted wind
+    sway retained), groups [bark, foliage] for every kind.
+  - **Bigger**: authored heights blossom ~9.6 m, pine 10.2 m, weeping
+    canopy ~12 m wide; instance scale raised to 0.95–1.6 in both central
+    props and chunks (heroes to ~16 m).
+- **Denser world**: chunk trees 110→140 per chunk; `props.rocks`
+  280→340. (Central `props.trees` was already 2200; bigger solid canopies
+  fill the view now.)
+- **Grass untouched** per instruction — same tuft geometry, shader,
+  placement and fade. Only the pool count rose 7200→12000 for density;
+  wildflowers auto-scale with the 1-per-12 rule (600→1000 instances).
+
+Verified headless (27/27, expectations updated): all kinds × LODs are
+2-group finite geometry (blossom full 24.1k verts, weeping full 27.0k,
+pine full 6.1k, pine far 426); tuft geometry identical (162 verts,
+maxY 0.95 m); grass pool 12,000 tufts recycles around a travelled focus;
+36 outer chunks / 8,189 instances at the south focus. `tsc` clean,
+`npm run build` passes.
+
+Pending browser check: new canopy look at phone size, and fps/draw calls
+with the denser scene (overlay) — if Android struggles, first lever is
+central full-band radius (300 m), not the grass the user froze.
+
+## Phase 1.13 — dense-card foliage v3 (puffs removed), asset-file clarification
+
+User feedback on Phase 1.12: the solid puff trees read as cartoon balls
+(screenshots: faceted white spheres, pink sausage strands). v2 approach
+abandoned. Also clarified: despite the user's belief, **no 3D asset file
+ever arrived** — `/tmp/arena-coding-uploads/` contains only PNG
+screenshots (reference set + image-1..9), the repo has no `.glb`/`.obj`,
+the kit `model()` map has no tree slug, and the two old zips in the repo
+root are unrelated anime-character models (Goku FBX, Gojo Blend). If the
+user re-attaches an actual `.glb`, it can be swapped into the three
+builder functions in `src/world/trees/index.ts` (scatter/LOD/instancing
+code unchanged) — GLTFLoader via `three/addons`, normalize to ~10 m,
+tag meshes by kind/variant and hot-swap geometry/materials preserving
+instance matrices.
+
+Until then the trees use the established game-foliage technique at the
+correct scale (the v1 failure was oversized, sparse-textured cards):
+
+- **Blossom**: 850 crossed clusters (3 quads each) of 0.32–0.58 m cards;
+  canvas texture packs ~125 small five-petal flowers + buds on a leafy
+  backing with a soft, irregular alpha silhouette and sparse rim — crown
+  reads as a soft photographic mass with sky gaps. Full ≈ 7.4k tris.
+- **Weeping**: 72 anchors; each strand is two crossed tapered ribbons
+  with a raceme canvas texture (~950 tiny purple blooms, lighter at top,
+  deep violet at the tip, green flecks at the crown end) and pendulum
+  wind (sway grows toward the tip); 420 dense leaf-cluster cards
+  (textured, not solid quads) through the crown.
+- **Pine**: 15 rings × 12 positions × crossed drooping needle-spray
+  cards (420-stroke canvas texture).
+- Limbs unchanged (tapered tubes + kit bark scan), trees kept big
+  (authored 9–13 m wide canopies; instance scale 0.95–1.6 from 1.12).
+  Far LODs remain coarse solid puffs (technique invisible at 150 m+).
+- Grass untouched again (user-frozen): 12,000 tufts, same geometry/
+  shader; wildflowers 1,000.
+
+Verified headless (27/27): groups blossom/pine 2, weeping 3 (far 2);
+blossom full 22,125 verts h=10.3 m, weeping full 10,845 h=9.2 w=13.3,
+pine full 4,446 h=10.5; grass/tuft checks identical to 1.12; 36 chunks /
+8,189 instances. `tsc` clean, build passes.
+
+Pending (browser, user's phone): v3 canopy look close-up and density at
+distance; fps/draw calls with 12k grass + dense trees. If close-up cards
+still read flat, next lever is card count/size balance, NOT a return to
+puffs.
+
+## Phase 1.14 — pink trees removed; tall dense grass; valley filled
+
+User feedback on Phase 1.13 (screenshot): the white blossom trees look
+right and must not be touched, but the pink/purple weeping trees are
+"too much" — remove them entirely. And instead of more tree experiments:
+grass taller + denser everywhere (ground barely visible), and the whole
+valley filled with trees as far as the eye can see.
+
+- **Pink weeping trees deleted** — builder, raceme/leaf textures and
+  materials removed from `src/world/trees/index.ts`; scatter assignments
+  in `props.ts`/`chunks.ts` now grow blossom (or pine on high ground) at
+  those spots. The blossom builder/scatter code is byte-identical
+  (headless: blossom full still 22,125 verts) per instruction.
+- **Grass taller/denser** (latest instruction supersedes the 1.12 freeze):
+  blades 0.85–1.65 m (tuft maxY 1.37 m), 11 blades/tuft, pool 16,000
+  tufts, full density to 42 m thinning to zero at 80 m; wildflowers
+  auto-scale to ~1,333. Same wind/bend/fade shader family, same
+  placement rules (path/water/slope/obstacle avoidance).
+- **Valley filled**: central `props.trees` 2200→3000, chunk trees
+  140→175 per chunk. Instance counts: 36 outer chunks / 9,415 instances
+  at the south focus (was 8,189); central tree meshes 15→10 (weeping
+  gone) at the same draw-call footprint.
+
+Verified headless (23/23; weeping checks removed with the kind):
+blossom/pine LODs unchanged, tuft 198 verts maxY 1.37 m, grass pool
+16,000 recycles around a travelled focus, chunks stream with blossom +
+pine only. `tsc` clean, build passes. Browser fps/draw calls to confirm
+on the user's phone (screenshot showed 145 calls at 1.13 density).
+
+## Phase 1.15 — quality presets (low/medium/high), auto-detect, live switch
+
+Performance pass only — visuals/player/controls/camera/HUD/rules unchanged.
+Preset table lives in `CONFIG.quality`; runtime state + GPU detection in
+`src/core/quality.ts`. Auto-pick at startup from the WebGL renderer string
+(Intel → low, NVIDIA/RTX/GeForce → high, else medium). **P key** cycles
+low→medium→high live (debug overlay shows `LOW/MEDIUM/HIGH` next to fps,
+plus frame ms; the POST line already shows Look ms).
+
+| lever | low | medium | high (= current look) |
+|---|---|---|---|
+| pixel ratio | 1.0 | 1.25 | 1.5 |
+| Look shaft steps | 8 | 12 | 16 |
+| shadow map | 1024 | 2048 | 2048 |
+| bloom resolution | 0.5× | 0.75× | 1.0× |
+| grass tufts (pool) | 2,400 | 8,000 | 16,000 |
+| grass blades/tuft | 7 | 9 | 11 |
+| grass fade (full→zero) | 16→30 m | 30→45 m | 42→80 m |
+| tree LOD (chunks) | full<40 m, billboards beyond | 60/150 m | 60/150 m |
+| central valley bands | 40/70 m | 300/620 m | 300/620 m |
+| chunk instance stride | every 3rd | 1 | 1 |
+| blossom petals | off | on | on |
+
+Implementation notes:
+- Grass stays ONE InstancedMesh pool (never per-tuft meshes); capacity is
+  the high budget (16,000) and presets set the active window + swap among
+  three cached blade-count geometries + fade uniforms. A preset switch
+  re-farms the active window around the player (one-off hitch on P press).
+- Trees were already instanced per variant with shared materials
+  (bark + one card material per kind). Low adds crossed silhouette
+  **billboard** builds (`buildBlossomBillboard`/`buildPineBillboard`)
+  for the far band, plus stride thinning of chunk tree/rock/stone spots
+  and an immediate rebuild of loaded chunks + central props on switch.
+- Look steps live-switch: the kit bakes STEPS as a shader define on its
+  raymarch material (`mHalf`); we mutate the define + `needsUpdate`.
+  Bloom scale is enforced after `Look.size()` (which early-returns when
+  the buffer size is unchanged, so the scaled bloom persists).
+- Foreground grass: tuft shader now multiplies the distance fade by
+  `smoothstep(0.25, 1.5 m, camera distance)` — grass at the lens dissolves
+  gradually instead of blocking the player.
+- Blossom petals: new ambient `src/world/petals.ts` (260 instanced folded
+  petals tumbling down around the player, one draw call, medium/high only).
+
+Measured headless (tsx harness, 35/35; south focus, 36 chunks loaded):
+high = grass 16,000 + flowers 1,333 + chunk instances 9,415 → **26,748**;
+low = grass 2,400 + flowers 200 + chunk instances 3,264 → **5,864**
+(under the 6,000 target). Pre-cull outer-scene draw groups are 572 on
+both presets (stride cuts instances, not mesh count; on-screen calls are
+frustum-culled per chunk and must be read from the overlay in-browser).
+`tsc` clean, build passes.
+
+**FPS verification pending on real hardware** (no WebGL/GPU in the
+sandbox): targets are 30 fps on the dev laptop's Iris Xe at 1280×720 on
+low (auto-selected there via the Intel string) and 60 fps on an RTX 3050
+on high. To verify: open the game on the laptop, read FPS/ms + DRAW calls
+in the overlay, press **P** to cycle presets and compare. If low still
+misses 30 fps, next levers in order: shadow 1024→512, grass tufts
+2400→1600, central bands 40/70→30/50, flowers off on low.
+
+Deviation (deliberate): spec listed 12 blades / 60 m grass on high, but
+"high must look the same as the current version" wins — high keeps the
+current 11 blades and 42→80 m fade, only gaining steps 12→16 (≥ current
+quality) and petals. The GoT art-direction notes (layered foliage,
+palette, ground patch mix, ridge layers, ambient birds/dust) are a
+separate future art pass; this step changed no look values.
+
+## Phase 1.16 — visual regression undone; presets restricted to count/distance/shadow/PR
+
+Phase 1.15's preset application changed the approved look on the user's
+machine: GPU auto-detect picked LOW (Intel string), which silently meant
+central LOD bands of 40/70 m (bare-branch trees near spawn), billboard
+far trees (flat cut-outs at mid-distance), and 7-blade/2,400-tuft/30 m
+grass (short, sparse, shore/water edge exposed as a glossy puddle).
+Tree/grass/ground *generator code* from 1.14 was fine — the preset
+wiring was the regression. (Verified: terrain/ground files were
+byte-identical between fd62341 and 0c17667.)
+
+**Saved reference**: the last approved commit is `fd62341` (Phase 1.14),
+permanently in PR #2's history. This Arena session cannot create/push
+other branches, so no `good-visuals-v1` branch was made from here —
+branch from fd62341 on GitHub if a separate visual baseline is wanted.
+
+Restore + rule enforcement:
+- `trees/index.ts`, `grass.ts`, `props.ts`, `chunks.ts`, `post.ts`
+  restored wholesale from fd62341 (billboard builders, blade-count
+  swaps, petals system and the foreground camera fade from 1.15 are
+  gone; `src/world/petals.ts` deleted).
+- New preset rule: a preset may change **only** instance count, draw
+  distance, shadow size, and pixel ratio. Tree LOD bands are fixed at
+  the approved values on every preset (chunks 60/150 m, central
+  300/620 m) — near trees always carry the full crown, and there is no
+  billboard LOD anywhere. Grass tuft geometry is identical on all
+  presets (11 blades, 0.85–1.65 m); presets change only the active
+  tuft count and the fade radii. Look steps/bloom stay at the approved
+  CONFIG.look values (12 steps, full bloom) on every preset.
+- Kept from 1.15: preset table + auto-detect (Intel→low etc.), P-key
+  live switch, sky shadow-size lever, chunk stride (density only),
+  debug overlay preset/fps/ms display. FPS/instance numbers from 1.15
+  remain recorded above and still hold (low total 5,864 instances,
+  high 26,748 — re-measured identical after the restore, since the
+  surviving levers are the same count/distance ones). No further
+  optimisation this step, per instruction.
+
+Verified headless (28/28): blossom/pine geometry identical to 1.14
+(full 22,125 verts), tuft 198 verts maxY 1.37 m on every preset, grass
+count follows preset (2,400 low ↔ 16,000 high), chunk instances
+9,415 high → 3,264 low via stride only, central tree meshes 10.
+`tsc` clean, build passes. Screenshot confirmation from the user's
+same position is the remaining Done-check (browser-only).
+
+## Phase 1.17 — real animated samurai player (replaces capsule placeholder)
+
+`src/player/player.ts` rewritten around the vendored kit `person()` sculpt
+(1.8 m skinned human, named bones) dressed to the four-view reference sheet:
+topknot + hairpin + temple strands, stubble beard shell + moustache, brows,
+blinking/gazing eyes, navy wrapped coat, lamellar shoulder guards (3 tiers),
+forearm guards, knee/shin guards with blue cord bands, leather chest plate
+(open front) + diagonal strap, rope belt with 3-segment free ends, wide
+trousers with dusty gathered hems, bare feet + straw sandals, katana slung
+diagonally on the back, short sword at the left hip (left hand rests toward
+its grip at idle). Canvas-procedural textures: skin pores/redness, cloth
+folds, scuffed leather, lamellar lacing/rivets, combed hair. Kit boots/soles
+and duplicated hair-shell layers are trimmed after build; sculpt detail 2.5
+keeps the whole character at **13,098 triangles** (budget ~15k), shadow
+casting on. If the sculpt ever throws, the old capsule builds as fallback.
+
+Movement physics is byte-for-byte the previous logic (speeds, accel, jump,
+slope slowdown, obstacle push-out, horse mounting). Only presentation is
+new, all values in `CONFIG.playerAnim`:
+- **Foot-locked gait**: two-bone IK with world-space foot plants. The gait
+  phase advances by centimetres actually travelled (+ turning), so a planted
+  foot's target never moves in world space. Landing spots are predicted from
+  velocity/stride/duty; hips drop over the stance leg (and dip further via a
+  reach-assist on slopes) so plants stay reachable.
+- States idle/walk/jog-sprint/turn/jump/land blend over ~0.25 s: hip sway +
+  drop over the standing leg, ~6° shoulder-vs-hip counter-rotation, lagged
+  arm counter-swing, sprint lean ~11° with elbows bent ~81°, foot roll
+  (heel-strike -> flat -> toe-off) and slope-aligned stance feet, air tuck/
+  reach by vertical velocity, landing dip + arm flare.
+- **Eyes**: blink every 2-6 s for 120 ms (lid squash, visible at phone
+  size), saccadic small jumps, and gaze that seeks the camera inside 5 m
+  and drifts back beyond it.
+- **Cloth**: belt ends are spring-lagged chains driven by acceleration,
+  speed and vertical velocity; they settle at rest. Swords and trouser hems
+  sway subtly. Riding pose straddles the horse with hands to the reins.
+- **Dev key V**: debug overlay shows both foot world positions and the
+  planted drift in cm. The overlay STATE line now reports the animation
+  label (idle/walking/sprinting/turning/jumping/landing/riding).
+
+Verified headless (tsx simulation, 24 checks): rig/bones present, tris
+13,098 < 15k, all meshes cast shadows, height 1.83 m, idle feet steady,
+**planted-foot drift 0.00 cm** through walk (4.4 m/s), sprint (8.6 m/s) and
+slope walking (target error ~0 too), turn/jump/land labels fire, blink
+closes the eye (lid scale 0.09), gaze seeks then releases the camera,
+riding leg/shin angles correct, dismount returns to idle. Existing world
+harness still 28/28; `tsc` clean, build passes. Front/side/back screenshot
+comparison against the sheet is the remaining check (needs a browser).
+
+## Phase 1.18 — samurai fix pass: proportions, colours, armour emphasis
+
+Fix pass only — controls/camera/HUD/world/rules untouched. Method: the
+model was software-rendered (skinned geometry projected headlessly) next
+to the four sheet views; every visible mismatch from that composite was
+fixed and re-rendered:
+
+- **Proportions**: root widened 16% x / 8% z (height stays 1.8 m) plus a
+  bare-chest panel over the coat front, bare upper-arm shells (short-
+  sleeve read) and wide gathered thigh shells tapering to the knee —
+  the jacked sheet build instead of the slim sculpt.
+- **Colours/materials**: coat navy-black `#1b2436`, trousers near-black,
+  sash deep navy; cloth/leather/lamellar/skin/hair all gained bump maps
+  from their canvas textures; coat/trousers/sash are now physical
+  materials with sheen so dark cloth keeps a bright fabric edge against
+  dark/misty backgrounds instead of flat grey; lamellar metalness and
+  env intensity raised for worn edge highlights.
+- **Armour**: shoulder tiers enlarged (3 stepped lamellar plates + cap),
+  forearm guards extended elbow-to-wrist, chest plate widened with more
+  wrap coverage, knee/shin guards enlarged, blue cord bands kept visible
+  (slightly desaturated), lamellar hip flaps added below the belt.
+- **Belt/swords/hair/face**: belt ends lengthened (~0.36 m of chained
+  segments) and narrowed; knot enlarged. Back katana re-angled to the
+  sheet rear view (handle at the right shoulder, tip past the left hip),
+  grips changed from bright blue cord to dark leather. Topknot enlarged
+  (bun + tie + pin, visible front/side/back) with shorter temple strands.
+  Eyes enlarged with narrower white (stern), brows thicker and lower,
+  beard alpha denser, mouth wider.
+- **Tests** (headless simulation, 24 checks, all pass): 13,582 tris
+  (<15k), planted-foot drift walk 0.06 cm / sprint 0.13 cm / slope
+  0.20 cm (all <1 cm; tiny non-zero from the root scale in the reach
+  assist), blink/gaze/ride/jump behaviour unchanged, world harness
+  28/28, `tsc` clean, build passes.
+
+Known remaining differences vs the painted sheet (accepted): face is
+stylised low-poly at game distance; the back is covered by coat + chest
+plate (sheet shows a bare back — the armour requirement wins); the chest
+panel edge is visible where skin meets wrap cloth.
+
+## Phase 1.19 — Mixamo character integration (loader ready, assets pending upload)
+
+`src/player/mixamo.ts` + Player wiring: loads the Mixamo GLB with
+GLTFLoader and the in-place FBX clips with FBXLoader through one
+AnimationMixer (bone-name binding, flexible Mixamo/plain name matching).
+State machine in `CONFIG.mixamo` (driven by player speed): idle <0.3 m/s
+(+ turn-in-place via wish-vs-facing error), walk 0.3-2.5, run 2.5-5.5,
+sprint >5.5 with Shift held; jump while airborne. 0.2 s crossfades;
+walk/run/sprint playback rate scales toward speed/clipNominal so stride
+matches ground speed. Clip -> state mapping (exact filenames expected in
+`assets/mixamo/`, see its README): `Fight Idle To Standing Idle.fbx` ->
+idle (standing tail looped), `Crouched Walking.fbx` -> walk, `Sprint.fbx`
+-> run (slowed) + sprint, `Walking Left Turn.fbx` / `Running Right
+Turn.fbx` -> turn-in-place, `Running Jump.fbx` -> jump, `Sprinting
+Forward Roll.fbx` unused. FBX hip position tracks are auto-scaled to the
+GLB skeleton's rest hip height (cm vs m safe). The character is aligned
+(toe direction -> +z) and scaled to 1.8 m. Movement physics, controls,
+camera, HUD and world are unchanged; clips are in-place only.
+
+Feet: after `mixer.update()` the Player's world-locked foot plants +
+two-bone IK + hip-lowering (the proven Phase 1.17/1.18 system, now run on
+the Mixamo bones) place the feet; terrain height comes from the
+heightfield (`CONFIG.mixamo.ikGroundRayLength` documents the search
+depth). While airborne the jump clip plays unobstructed. Riding poses
+the Mixamo legs/arms onto the horse after the idle clip.
+
+Blink method: **eyelid meshes** (small skin-coloured ellipsoids derived
+from the head bone, scaled open<->closed every 2-6 s for 120 ms), unless
+the GLB ships a blink/eyelid morph target, in which case that morph is
+driven instead (auto-detected, logged at startup). Camera gaze within
+5 m is a slight head turn (GLB eyes are textured, not separate eyeballs).
+
+**Asset status: FOUND on `main` (repo root), moved into
+`assets/mixamo/`.** The user uploaded the eight files via GitHub web UI
+to the main root; merging `main` into this branch and `git mv`-ing them
+put everything in place (root copies removed). Real-file validation
+additions: the GLB is meshopt-compressed (`EXT_meshopt_compression`
+required) — loader now sets `MeshoptDecoder`; it has **no morph targets,
+so the eyelid-mesh blink method is the active one**; 24,780 triangles,
+one skinned mesh, `mixamorig_*` bone names. FBX track names use
+`mixamorigHips` (no underscore) vs GLB `mixamorig_Hips` — PropertyBinding
+would find nothing, so the loader renames model nodes to the FBX track
+naming before creating actions (headless binding test: 52/52 tracks
+found). FBX hip tracks are in cm (~80-92) and auto-scale to the skeleton.
+With files missing/corrupt the loader still warns and the procedural
+samurai fallback keeps rendering/animating (headless suite 24/24 incl.
+<1 cm planted drift, world harness 28/28, build passes and now emits
+the GLB/FBX into `dist/assets`). Remaining check: in-browser console
+`[mixamo] character ready` line + walk/sprint foot-drift readout (**V**)
+on the real model.
 
 ## Phase 1 scope (done criteria)
 

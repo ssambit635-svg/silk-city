@@ -3,6 +3,7 @@ import { CONFIG, clamp, smoothstep } from '../config';
 import { detailNoise, distToStream, LAKE, STREAM_POINTS, type Heightfield } from './heightfield';
 import { distToPath } from './path';
 import { injectHeightFog } from './heightfog';
+import { grassSurface, soilSurface } from '../render/groundMaterials';
 
 /*
  * Terrain mesh with per-vertex biome colours blended by height + slope +
@@ -30,6 +31,7 @@ const C = {
   wetRock: new THREE.Color('#55504a'), // stream banks: darker when wet
   wetEarth: new THREE.Color('#685741'),
 };
+const WHITE_TINT = new THREE.Color('#ffffff');
 
 /** Tileable value-noise normal map (DataTexture) for repeating ground/water detail. */
 export function makeNoiseNormalTexture(size: number, strength: number, seed: number, repeat: number): THREE.DataTexture {
@@ -145,6 +147,9 @@ export function buildTerrain(
       col.lerp(C.pathCentre, pathCentreF * 0.85);
     }
     col.multiplyScalar(varied);
+    // Kit ground rule: tint at most ~15% — the scanned texture carries the
+    // surface; biome colours only whisper (dull, never saturated).
+    col.lerp(WHITE_TINT, CONFIG.ground.vertexTintMix);
     colors[i * 3] = col.r;
     colors[i * 3 + 1] = col.g;
     colors[i * 3 + 2] = col.b;
@@ -152,63 +157,25 @@ export function buildTerrain(
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
-  // Fine ground grain (repeating noise DataTexture, multiplies vertex colour)
-    // so the surface holds detail at walking distance, not just at 8 m vertices.
-  const grain = new Uint8Array(128 * 128 * 4);
-  {
-    let gs = 1234567;
-    const grnd = () => {
-      gs = (gs * 16807) % 2147483647;
-      return gs / 2147483647;
-    };
-    for (let i = 0; i < 128 * 128; i++) {
-      const v = 205 + Math.floor(grnd() * 50);
-      grain[i * 4] = v;
-      grain[i * 4 + 1] = v;
-      grain[i * 4 + 2] = v;
-      grain[i * 4 + 3] = 255;
-    }
+  // Scanned ground (kit surface()): one shared material per surface type for
+  // the whole world. Triangles near the dirt path get the soil scan, the rest
+  // of the valley gets the grass scan — groups on this single mesh.
+  const grassIdx: number[] = [];
+  const soilIdx: number[] = [];
+  const srcIndex = geo.index!.array;
+  for (let f = 0; f < srcIndex.length; f += 3) {
+    const a = srcIndex[f];
+    const b = srcIndex[f + 1];
+    const c = srcIndex[f + 2];
+    const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+    const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+    (distToPath(cx, cz) < CONFIG.path.width * 1.35 ? soilIdx : grassIdx).push(a, b, c);
   }
-  const grainTex = new THREE.DataTexture(grain, 128, 128);
-  grainTex.wrapS = grainTex.wrapT = THREE.RepeatWrapping;
-  grainTex.repeat.set(420, 420);
-  grainTex.colorSpace = THREE.SRGBColorSpace;
-  grainTex.magFilter = THREE.LinearFilter;
-  grainTex.minFilter = THREE.LinearMipmapLinearFilter;
-  grainTex.needsUpdate = true;
-
-  const groundNormal = makeNoiseNormalTexture(128, 2.2, 424243, 420);
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    map: grainTex,
-    normalMap: groundNormal,
-    normalScale: new THREE.Vector2(CONFIG.materials.terrainNormalScale, CONFIG.materials.terrainNormalScale),
-    roughness: 0.93,
-    metalness: 0,
-    envMapIntensity: CONFIG.materials.terrainEnvIntensity,
-  });
-  injectHeightFog(mat);
-  // Wet rock near the stream: darker (vertex colour above) AND shinier (roughness drops there).
-  const fogCompile = mat.onBeforeCompile;
-  mat.customProgramCacheKey = () => 'terrainWetV1';
-  mat.onBeforeCompile = (shader, renderer) => {
-    fogCompile(shader, renderer);
-    shader.uniforms.uWetStreamWidth = { value: CONFIG.materials.wetStreamWidth };
-    shader.uniforms.uWetStrength = { value: CONFIG.materials.wetStrength };
-    shader.fragmentShader = (
-      'uniform float uWetStreamWidth;\nuniform float uWetStrength;\n' + shader.fragmentShader
-    ).replace(
-      '#include <roughnessmap_fragment>',
-      `#include <roughnessmap_fragment>
-      {
-        float wetSd = streamDistance( vFogWorldPos.xz );
-        float wetF = uWetStrength * exp( -( wetSd * wetSd ) / max( 1.0, 2.0 * uWetStreamWidth * uWetStreamWidth ) );
-        wetF *= 1.0 - smoothstep( 4.0, 28.0, vFogWorldPos.y );
-        roughnessFactor = mix( roughnessFactor, 0.3, clamp( wetF, 0.0, 1.0 ) );
-      }`,
-    );
-  };
-  const mesh = new THREE.Mesh(geo, mat);
+  geo.setIndex([...grassIdx, ...soilIdx]);
+  geo.clearGroups();
+  geo.addGroup(0, grassIdx.length, 0);
+  geo.addGroup(grassIdx.length, soilIdx.length, 1);
+  const mesh = new THREE.Mesh(geo, [grassSurface(), soilSurface()]);
   mesh.receiveShadow = true;
   scene.add(mesh);
 

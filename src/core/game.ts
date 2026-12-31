@@ -6,13 +6,15 @@ import { Heightfield } from '../world/heightfield';
 import { buildTerrain } from '../world/terrain';
 import { buildProps, type CircleObstacle } from '../world/props';
 import { buildGrass, buildFlowers, type GrassField, type FlowerField } from '../world/grass';
+import { updateTreeWind } from '../world/trees/index';
 import { Sky } from '../world/sky';
-import { CinematicPost } from '../world/post';
+import { LookPost } from '../world/post';
 import { ChunkManager } from '../world/chunks';
 import { Player } from '../player/player';
 import { Horse } from '../horse/horse';
 import { DebugOverlay } from '../ui/debug';
 import { initTouch } from '../ui/touch';
+import { detectQuality, nextQuality, presetOf, qualityState, type QualityName } from './quality';
 
 /*
  * Wind Isle — Phase 1 movement sandbox.
@@ -32,9 +34,10 @@ export class Game {
   private obstacles: CircleObstacle[];
   private grass: GrassField;
   private flowers: FlowerField;
+  private qualityName: QualityName;
   private terrain: { update: (dt: number) => void };
   private chunks: ChunkManager;
-  private post: CinematicPost;
+  private post: LookPost;
   private debug: DebugOverlay;
 
   private clock = new THREE.Clock();
@@ -43,6 +46,7 @@ export class Game {
   private debugAcc = 0;
   private mounted = false;
   private disposed = false;
+  private showFeet = false; // dev key V: foot positions + drift in overlay
 
   private tmpFwd = new THREE.Vector3();
   private tmpRight = new THREE.Vector3();
@@ -51,13 +55,19 @@ export class Game {
   private tmpFocus = new THREE.Vector3();
 
   constructor(private canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, CONFIG.render.pixelRatioMax));
+    // Kit pipeline: no canvas MSAA (antialias:false) — the Look target carries 4x MSAA.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    // Quality preset auto-pick from the GPU string (Intel → low, NVIDIA/RTX →
+    // high, else medium). Press P in the debug overlay to cycle it live.
+    this.qualityName = detectQuality(this.renderer);
+    qualityState.current = this.qualityName;
+    const qp0 = presetOf(this.qualityName);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, qp0.pixelRatio));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap; // softer golden-hour shadows
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; // sRGB out via OutputPass when post is on
-    this.renderer.toneMappingExposure = CONFIG.post.exposure;
+    this.renderer.toneMappingExposure = CONFIG.look.exposure; // Look re-applies AgX + exposure itself
 
     this.heights = new Heightfield();
     this.terrain = buildTerrain(this.heights, this.scene);
@@ -67,8 +77,7 @@ export class Game {
     this.flowers = buildFlowers(this.heights, this.scene);
     this.chunks = new ChunkManager(this.heights, this.scene);
 
-    this.sky = new Sky(this.scene, this.renderer);
-    this.sky.bindFog(this.scene);
+    this.sky = new Sky(this.scene, qp0.shadowMap);
 
     this.player = new Player(this.heights);
     this.horse = new Horse(this.heights, CONFIG.spawn.x + 7, CONFIG.spawn.z - 5, Math.PI * 0.82);
@@ -77,20 +86,45 @@ export class Game {
 
     this.input = new Input(canvas);
     this.follow = new FollowCamera(window.innerWidth / window.innerHeight);
-    this.post = new CinematicPost(
+    this.post = new LookPost(
       this.renderer,
       this.scene,
       this.follow.camera,
       window.innerWidth,
       window.innerHeight,
+      () => this.sky.sun, // kit sun arrives async with the sky HDR
+      qp0.pixelRatio,
     );
     this.debug = new DebugOverlay(document.getElementById('debug')!);
     this.input.onToggleDebug = () => this.debug.toggle();
+    window.addEventListener('keydown', this.onQualityKey);
+    window.addEventListener('keydown', this.onFootKey);
     initTouch(this.input);
 
     window.addEventListener('resize', this.onResize);
     this.tmpFocus.copy(this.player.pos);
     this.loop();
+  }
+
+  private onQualityKey = (e: KeyboardEvent) => {
+    if (e.code === 'KeyP') this.applyQuality(nextQuality(this.qualityName));
+  };
+
+  /** Dev key: show foot positions + planted drift in the debug overlay. */
+  private onFootKey = (e: KeyboardEvent) => {
+    if (e.code === CONFIG.playerAnim.footKey) this.showFeet = !this.showFeet;
+  };
+
+  /** Live preset switch (P key) — only count/distance/shadow/pixel-ratio change. */
+  private applyQuality(name: QualityName) {
+    this.qualityName = name;
+    qualityState.current = name;
+    const p = presetOf(name);
+    this.post.applyQuality(p);
+    this.sky.setShadowSize(p.shadowMap);
+    this.grass.setPreset(p, this.tmpFocus);
+    this.flowers.setPreset(p, this.tmpFocus);
+    this.chunks.setQuality(p);
   }
 
   private onResize = () => {
@@ -166,12 +200,14 @@ export class Game {
     }
 
     this.grass.update(dt, this.tmpFocus);
+    updateTreeWind(this.clock.elapsedTime);
     this.flowers.update(dt, this.tmpFocus);
     this.terrain.update(dt); // drifting water normals
     this.chunks.update(dt, this.tmpFocus); // streaming outer world (1 chunk/frame budget)
     this.sky.tick(dt); // cloud drift
     this.follow.update(this.tmpFocus, this.mounted, lookDX, lookDY, dt, this.heights);
     this.sky.updateShadowFocus(this.tmpFocus);
+    this.player.setLookTarget(this.follow.camera.position); // eyes seek camera <5 m
 
     // Debug overlay at ~10 Hz (text churn every frame is wasteful).
     this.debugAcc += dt;
@@ -181,27 +217,32 @@ export class Game {
       const actor = this.mounted ? this.horse.pos : this.player.pos;
       this.debug.render({
         fps: this.fpsEma,
+        preset: this.qualityName.toUpperCase(),
+        frameMs: this.fpsEma > 0 ? 1000 / this.fpsEma : undefined,
         drawCalls: this.renderer.info.render.calls,
         postMs: this.post.active ? this.post.costMs : undefined,
-        postLabel: this.post.bloomEnabled ? 'grade+bloom' : 'grade only',
+        postLabel: this.post.bloomEnabled ? 'look' : 'look (no bloom)',
         chunks: this.chunks.stats.loaded,
-        instances: this.chunks.stats.instances + CONFIG.grass.count,
+        instances: this.chunks.stats.instances + this.grass.tuftCount + this.flowers.flowerCount,
         speed,
         mounted: this.mounted,
-        gait: this.mounted ? this.horse.gait : this.player.grounded ? (speed > 5 ? 'sprinting' : speed > 0.6 ? 'walking' : 'standing') : 'jumping',
+        gait: this.mounted ? this.horse.gait : this.player.animLabel,
         x: this.mounted ? this.horse.pos.x : actor.x,
         y: this.mounted ? this.horse.pos.y : actor.y,
         z: this.mounted ? this.horse.pos.z : actor.z,
+        footDebug: this.showFeet && !this.mounted ? this.player.footDebugText() : undefined,
       });
     }
 
-    this.post.render(this.scene, this.follow.camera);
+    this.post.render(this.scene, this.follow.camera, this.player.group); // look.check(player) after frame 1
   };
 
   dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onQualityKey);
+    window.removeEventListener('keydown', this.onFootKey);
     this.input.dispose();
     this.renderer.dispose();
   }

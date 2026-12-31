@@ -5,12 +5,27 @@ import type { Heightfield } from './heightfield';
 import { injectHeightFog } from './heightfog';
 import { nearestPathPoint } from './path';
 import { distToStream } from './heightfield';
+import {
+  buildBlossomTree,
+  buildPineTree,
+  treeDepthMaterial,
+  type TreeBuild,
+} from './trees/index';
+import {
+  buildBoulder,
+  buildFarRock,
+  buildStone,
+  rockMaterials,
+  mossMaterial,
+  type RockBuild,
+} from './rocks/index';
 
 /*
- * Low-poly props at true scale (player = 1.8 units is the base reference):
- *   - trees: 4 variants (2 pine, 2 broadleaf), instanced, clustered in
- *     forest stands with occasional lone trees
- *   - rocks: clusters of 2–3, including outcrops on steep slopes
+ * Props at true scale (player = 1.8 units is the base reference):
+ *   - trees: realistic procedural blossom / weeping-purple / pine variants
+ *     (src/world/trees), instanced, clustered in forest stands with lone trees
+ *   - rocks: weathered 1–3 m boulders with moss (src/world/rocks), clusters
+ *     of 2–3 plus small stones, including outcrops on steep slopes
  *   - huts: rebuilt at true scale — 5×4 m footprint, 3 m walls, curved
  *     thatch roof overhanging 0.8 m, stone base 0.3 m, plank walls, sliding
  *     door, glowing paper windows, porch + fence. Placed in clusters of
@@ -50,210 +65,41 @@ function paint(geo: THREE.BufferGeometry, color: THREE.ColorRepresentation): THR
 
 const merge = (gs: THREE.BufferGeometry[]) => mergeGeometries(gs, false)!;
 
-/* ---------------- trees (4 variants) ---------------- */
-
-export function pineTreeA(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  parts.push(paint(new THREE.CylinderGeometry(0.14, 0.24, 2.6, 6).translate(0, 1.3, 0), '#5d4230'));
-  const greens = ['#2f5a38', '#35663f', '#2a5233', '#3a6e45', '#335f3e'];
-  // [radius, height, centreY, jitterX, jitterZ, yaw]
-  const tiers: [number, number, number, number, number, number][] = [
-    [2.15, 2.2, 2.5, 0.05, -0.04, 0.2],
-    [1.8, 2.1, 3.7, -0.12, 0.08, 1.1],
-    [1.4, 1.9, 4.9, 0.1, 0.1, 2.2],
-    [1.0, 1.7, 6.0, -0.06, -0.05, 0.7],
-    [0.6, 1.5, 7.0, 0.04, 0.03, 1.8],
-    [0.28, 1.1, 7.9, 0, 0, 0.4],
-  ];
-  tiers.forEach(([r, h, y, jx, jz, yaw], i) => {
-    parts.push(paint(new THREE.ConeGeometry(r, h, 8).rotateY(yaw).translate(jx, y, jz), greens[i % greens.length]));
-  });
-  // Low drooping skirt branches.
-  for (const a2 of [0.5, 2.4, 4.3]) {
-    const br = new THREE.ConeGeometry(0.85, 1.6, 6).rotateX(2.5).rotateY(a2).translate(Math.cos(a2) * 1.15, 2.1, Math.sin(a2) * 1.15);
-    parts.push(paint(br, '#2c5334'));
-  }
-  return merge(parts);
-}
-
-/** Slimmer, taller pine. */
-export function pineTreeB(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  parts.push(paint(new THREE.CylinderGeometry(0.12, 0.2, 3.4, 6).translate(0, 1.7, 0), '#5d4230'));
-  const greens = ['#2c5334', '#325f3c', '#274a2f', '#38663f', '#2f5a38', '#2a4f31'];
-  const tiers: [number, number, number, number, number, number][] = [
-    [1.6, 2.0, 3.2, 0.04, 0.02, 0.3],
-    [1.3, 1.9, 4.5, -0.08, 0.05, 1.4],
-    [1.05, 1.8, 5.7, 0.07, -0.04, 2.0],
-    [0.78, 1.6, 6.8, -0.04, 0.06, 0.9],
-    [0.5, 1.4, 7.9, 0.02, -0.02, 1.7],
-    [0.24, 1.2, 8.9, 0, 0, 0.2],
-  ];
-  tiers.forEach(([r, h, y, jx, jz, yaw], i) => {
-    parts.push(paint(new THREE.ConeGeometry(r, h, 8).rotateY(yaw).translate(jx, y, jz), greens[i % greens.length]));
-  });
-  for (const a2 of [1.1, 3.2, 5.1]) {
-    const br = new THREE.ConeGeometry(0.7, 1.4, 6).rotateX(2.5).rotateY(a2).translate(Math.cos(a2) * 0.95, 2.8, Math.sin(a2) * 0.95);
-    parts.push(paint(br, '#27482e'));
-  }
-  return merge(parts);
-}
-
-/** Mid-distance pine: 3 tier cones + skirt, still conifer-readable. */
-export function pineTreeMid(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  parts.push(paint(new THREE.CylinderGeometry(0.13, 0.22, 3, 5).translate(0, 1.5, 0), '#5d4230'));
-  const tiers: [number, number, number, number, number][] = [
-    [1.9, 2.4, 3.1, 0.06, -0.03],
-    [1.3, 2.1, 4.8, -0.07, 0.05],
-    [0.65, 1.9, 6.4, 0.02, 0.02],
-  ];
-  tiers.forEach(([r, h, y, jx, jz], i) => {
-    parts.push(paint(new THREE.ConeGeometry(r, h, 7).translate(jx, y, jz), ['#2e5837', '#35633e', '#2a5032'][i]));
-  });
-  return merge(parts);
-}
-
-export function broadleafA(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  parts.push(paint(new THREE.CylinderGeometry(0.16, 0.28, 3.0, 6).translate(0, 1.5, 0), '#6b4a34'));
-  // [x, y, z, radius, scaleY]
-  const blobs: [number, number, number, number, number][] = [
-    [0, 4.3, 0, 1.85, 0.82],
-    [1.05, 3.7, 0.35, 1.25, 0.78],
-    [-1.0, 3.8, -0.3, 1.15, 0.8],
-    [0.2, 5.2, -0.35, 1.2, 0.85],
-    [-0.45, 3.4, 0.75, 1.0, 0.75],
-    [0.7, 4.9, 0.55, 0.95, 0.8],
-    [-0.8, 4.7, 0.45, 0.9, 0.78],
-    [0.1, 3.6, -0.95, 0.95, 0.74],
-    [-0.25, 5.4, 0.3, 0.75, 0.85],
-  ];
-  const greens = ['#5d8340', '#6c9248', '#52753a', '#7ba053', '#658a44', '#597c3c'];
-  // A branch reaching into each outer clump (no more ball-on-a-stick).
-  blobs.forEach(([x, y, z, r, sy], i) => {
-    const len = Math.hypot(x, y - 2.9, z);
-    if (len > 1.2) {
-      const br = new THREE.CylinderGeometry(0.045, 0.09, len, 5);
-      const mid = new THREE.Vector3(x / 2, (2.9 + y) / 2, z / 2);
-      const dir = new THREE.Vector3(x, y - 2.9, z).normalize();
-      br.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
-      br.translate(mid.x, mid.y, mid.z);
-      parts.push(paint(br, '#6b4a34'));
-    }
-    const g = new THREE.IcosahedronGeometry(r, 1).scale(1.12, sy, 1.05).translate(x, y, z);
-    parts.push(paint(g, greens[i % greens.length]));
-  });
-  return merge(parts);
-}
-
-/** Wide, flat-topped broadleaf (umbrella canopy). */
-export function broadleafB(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  parts.push(paint(new THREE.CylinderGeometry(0.15, 0.26, 2.6, 6).translate(0, 1.3, 0), '#6b4a34'));
-  const blobs: [number, number, number, number, number][] = [
-    [0, 4.5, 0, 2.15, 0.68],
-    [1.55, 4.1, 0.45, 1.4, 0.72],
-    [-1.5, 4.2, -0.35, 1.3, 0.7],
-    [0.35, 4.2, 1.55, 1.25, 0.7],
-    [-0.35, 4.25, -1.5, 1.2, 0.7],
-    [1.25, 4.9, -0.7, 1.0, 0.78],
-    [-1.1, 5.0, 0.8, 0.95, 0.8],
-    [0.55, 5.35, 0.1, 0.9, 0.82],
-  ];
-  const greens = ['#648c44', '#597c3c', '#719a4e', '#52753a', '#639047', '#5d8340'];
-  blobs.forEach(([x, y, z, r, sy], i) => {
-    const len = Math.hypot(x, y - 2.55, z);
-    if (len > 1.1) {
-      const br = new THREE.CylinderGeometry(0.04, 0.08, len, 5);
-      const dir = new THREE.Vector3(x, y - 2.55, z).normalize();
-      br.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
-      br.translate(x / 2, (2.55 + y) / 2, z / 2);
-      parts.push(paint(br, '#6b4a34'));
-    }
-    const g = new THREE.IcosahedronGeometry(r, 1).scale(1.08, sy, 1.08).translate(x, y, z);
-    parts.push(paint(g, greens[i % greens.length]));
-  });
-  return merge(parts);
-}
-
-/** Mid-distance broadleaf: trunk, 2 branches, 4 clumps. */
-export function broadleafMid(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  parts.push(paint(new THREE.CylinderGeometry(0.15, 0.25, 2.9, 5).translate(0, 1.45, 0), '#6b4a34'));
-  for (const a2 of [0.6, 2.8]) {
-    const br = new THREE.CylinderGeometry(0.05, 0.09, 1.5, 5).rotateZ(0.65).rotateY(a2).translate(Math.cos(a2) * 0.45, 3.0, Math.sin(a2) * 0.45);
-    parts.push(paint(br, '#6b4a34'));
-  }
-  const blobs: [number, number, number, number, number][] = [
-    [0, 4.3, 0, 1.8, 0.8],
-    [0.95, 3.8, 0.3, 1.2, 0.78],
-    [-0.9, 3.9, -0.25, 1.1, 0.8],
-    [0.15, 5.1, -0.3, 1.1, 0.85],
-  ];
-  const greens = ['#5d8340', '#6c9248', '#52753a', '#658a44'];
-  blobs.forEach(([x, y, z, r, sy], i) => {
-    parts.push(paint(new THREE.IcosahedronGeometry(r, 1).scale(1.1, sy, 1.05).translate(x, y, z), greens[i % greens.length]));
-  });
-  return merge(parts);
-}
-
-/** Far LOD: 3 stacked cones (reads as a pine at 600 m+). */
-export function pineSimple(): THREE.BufferGeometry {
-  return merge([
-    paint(new THREE.CylinderGeometry(0.14, 0.22, 3, 5).translate(0, 1.5, 0), '#5d4230'),
-    paint(new THREE.ConeGeometry(1.85, 2.6, 7).translate(0, 3.4, 0), '#2f5a38'),
-    paint(new THREE.ConeGeometry(1.3, 2.2, 7).translate(0.06, 5.0, -0.04), '#35663f'),
-    paint(new THREE.ConeGeometry(0.65, 1.8, 6).translate(-0.03, 6.5, 0.03), '#2a5233'),
-  ]);
-}
-/** Far LOD: trunk + 3 clumps. */
-export function leafSimple(): THREE.BufferGeometry {
-  return merge([
-    paint(new THREE.CylinderGeometry(0.15, 0.24, 2.8, 5).translate(0, 1.4, 0), '#6b4a34'),
-    paint(new THREE.IcosahedronGeometry(1.7, 0).scale(1.1, 0.8, 1).translate(0, 4.1, 0), '#5d8340'),
-    paint(new THREE.IcosahedronGeometry(1.1, 0).scale(1.05, 0.75, 1).translate(0.9, 3.5, 0.25), '#6c9248'),
-    paint(new THREE.IcosahedronGeometry(1.0, 0).scale(1.05, 0.75, 1).translate(-0.85, 3.6, -0.2), '#52753a'),
-  ]);
-}
+/* ---------------- shrubs (noise-displaced leafy mounds) ---------------- */
 
 export function bushGeometry(berry: boolean): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const greens = ['#3f6128', '#4a6e30', '#38541f'];
-  const blobs: [number, number, number, number][] = [
-    [0, 0.55, 0, 0.62],
-    [0.45, 0.42, 0.15, 0.45],
-    [-0.42, 0.45, -0.12, 0.48],
-  ];
-  blobs.forEach(([x, y, z, r], i) => {
-    parts.push(paint(new THREE.IcosahedronGeometry(r, 1).scale(1.15, 0.75, 1.15).translate(x, y, z), greens[i % greens.length]));
-  });
-  if (berry) {
-    const rnd = mulberry32(55);
-    for (let k = 0; k < 10; k++) {
-      const a = rnd() * Math.PI * 2;
-      const rr2 = 0.3 + rnd() * 0.35;
-      parts.push(
-        paint(
-          new THREE.IcosahedronGeometry(0.05, 0).translate(Math.cos(a) * rr2, 0.75 + rnd() * 0.3, Math.sin(a) * rr2),
-          '#c23b2e',
-        ),
-      );
-    }
-  }
-  return merge(parts);
-}
-
-export function rockGeometry(): THREE.BufferGeometry {
-  const g = new THREE.IcosahedronGeometry(1, 0);
-  const pos = g.attributes.position;
-  const rnd = mulberry32(77);
+  const geo = new THREE.IcosahedronGeometry(0.6, 2);
+  const pos = geo.getAttribute('position');
+  const colors = new Float32Array(pos.count * 3);
+  const v = new THREE.Vector3();
+  const cDark = new THREE.Color('#46602f');
+  const cMid = new THREE.Color('#67854a');
+  const cLight = new THREE.Color('#8aa563');
+  const berryCol = new THREE.Color('#b83a4a');
+  const tmp = new THREE.Color();
+  const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+  const noise = (x: number, y: number, z: number) =>
+    Math.sin(x * 9.3 + y * 5.1) * 0.5 + Math.sin(z * 7.7 - y * 3.3) * 0.35 + Math.sin((x + z) * 15.7) * 0.22;
   for (let i = 0; i < pos.count; i++) {
-    const s = 0.78 + rnd() * 0.45;
-    pos.setXYZ(i, pos.getX(i) * s, pos.getY(i) * s * 0.82, pos.getZ(i) * s);
+    v.fromBufferAttribute(pos, i);
+    const d = v.clone().normalize();
+    const n = noise(d.x, d.y, d.z);
+    const pt = d.clone().multiplyScalar(0.6 * (1 + n * 0.3));
+    pt.y *= 0.72;
+    if (pt.y < -0.18) pt.y = -0.18 + (pt.y + 0.18) * 0.2;
+    pos.setXYZ(i, pt.x, pt.y, pt.z);
+    const t = clamp01((n + 1) / 2);
+    tmp.copy(cDark).lerp(cMid, t);
+    if (t > 0.68) tmp.lerp(cLight, (t - 0.68) * 2.2);
+    if (berry) {
+      const hsh = Math.sin(d.x * 127.1 + d.y * 311.7 + d.z * 74.7) * 43758.5453;
+      if (hsh - Math.floor(hsh) > 0.965 && d.y > -0.1) tmp.copy(berryCol);
+    }
+    tmp.toArray(colors, i * 3);
   }
-  g.computeVertexNormals();
-  return paint(g, '#8b8478');
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /* ---------------- huts (true scale: player 1.8 → hut total ≈ 5.4 ≈ 3×) ----------------
@@ -466,17 +312,16 @@ export function buildProps(
     y: number;
     yaw: number;
     s: number;
+    v?: number; // rock variant index (3 = far chunk)
   }
-  const treeSpots: Record<'pineA' | 'pineB' | 'leafA' | 'leafB' | 'pineM' | 'leafM' | 'pineS' | 'leafS', Spot[]> = {
-    pineA: [],
-    pineB: [],
-    leafA: [],
-    leafB: [],
-    pineM: [],
-    leafM: [],
-    pineS: [],
-    leafS: [],
+  type TreeKey =
+    | 'pineA' | 'pineB' | 'pineC' | 'pineM' | 'pineS'
+    | 'blA' | 'blB' | 'blC' | 'blM' | 'blS';
+  const treeSpots: Record<TreeKey, Spot[]> = {
+    pineA: [], pineB: [], pineC: [], pineM: [], pineS: [],
+    blA: [], blB: [], blC: [], blM: [], blS: [],
   };
+  const stoneSpots: Spot[] = [];
   const shrubSpots: Spot[] = [];
   const berrySpots: Spot[] = [];
   const rockSpots: Spot[] = [];
@@ -491,27 +336,16 @@ export function buildProps(
   const pushTree = (x: number, z: number) => {
     const y = heights.heightAt(x, z);
     const moist = heights.moistureAt(x, z);
-    const s = 0.78 + rnd() * 0.65;
+    const s = 0.95 + rnd() * 0.65; // big trees: authored ~8–11 m × 0.95–1.6
     // Three LOD bands by distance from the valley centre (outer chunks use
     // player-distance bands — see chunks.ts).
     const distC = Math.hypot(x, z);
     const band = distC < CONFIG.chunks.treeNearDistance ? 0 : distC < CONFIG.chunks.treeMidDistance ? 1 : 2;
     const pine = y >= CONFIG.props.coniferMinH || (y > 12 && moist > 0.66);
-    const key = pine
-      ? band === 2
-        ? 'pineS'
-        : band === 1
-          ? 'pineM'
-          : rnd() < 0.45
-            ? 'pineB'
-            : 'pineA'
-      : band === 2
-        ? 'leafS'
-        : band === 1
-          ? 'leafM'
-          : rnd() < 0.45
-            ? 'leafB'
-            : 'leafA';
+    // White blossom trees everywhere on open ground (pink kind removed).
+    const prefix = pine ? 'pine' : 'bl';
+    const variant = rnd() < 0.34 ? 'A' : rnd() < 0.5 ? 'B' : 'C';
+    const key = (band === 2 ? `${prefix}S` : band === 1 ? `${prefix}M` : `${prefix}${variant}`) as TreeKey;
     treeSpots[key].push({ x, z, y, yaw: rnd() * Math.PI * 2, s });
   };
 
@@ -591,12 +425,27 @@ export function buildProps(
     for (let k = 0; k < n; k++) {
       const ox = cx + (rnd() - 0.5) * 2.8;
       const oz = cz + (rnd() - 0.5) * 2.8;
-      let s = 0.45 + rnd() * 1.5;
-      if (steep) s = 0.8 + rnd() * 1.9;
-      else if (k === 0 && rnd() < 0.16) s = 2.3 + rnd() * 1.9;
+      // Radius scale (geometry ≈ unit radius): a real 1–3 m boulder.
+      let s = 0.5 + rnd() * 1.0;
+      if (steep) s = 0.7 + rnd() * 1.3;
+      else if (k === 0 && rnd() < 0.16) s = 1.5 + rnd() * 0.4;
       const gy = heights.heightAt(ox, oz);
-      rockSpots.push({ x: ox, z: oz, y: gy - s * (steep ? 0.45 : 0.3), yaw: rnd() * Math.PI * 2, s });
-      if (s > 2.2) obstacles.push({ x: ox, z: oz, r: s * 0.9 });
+      const far = steep && rnd() < 0.5;
+      rockSpots.push({
+        x: ox, z: oz, y: gy - s * 0.34, yaw: rnd() * Math.PI * 2, s,
+        v: far ? 3 : Math.floor(rnd() * 3),
+      });
+      if (s > 1.15) obstacles.push({ x: ox, z: oz, r: s * 0.95 });
+      // Small stones scattered around the base.
+      const ns = 2 + Math.floor(rnd() * 3);
+      for (let j = 0; j < ns; j++) {
+        const ang = rnd() * Math.PI * 2;
+        const rr = s * (0.95 + rnd() * 1.1);
+        const sx = ox + Math.cos(ang) * rr;
+        const sz = oz + Math.sin(ang) * rr;
+        const ss = 0.09 + rnd() * 0.3;
+        stoneSpots.push({ x: sx, z: sz, y: heights.heightAt(sx, sz) - ss * 0.3, yaw: rnd() * Math.PI * 2, s: ss });
+      }
     }
   };
   guard = 0;
@@ -638,17 +487,92 @@ export function buildProps(
     scene.add(im);
   };
 
-  scatter(pineTreeA(), treeSpots.pineA, 0.15, true, true);
-  scatter(pineTreeB(), treeSpots.pineB, 0.15, true, true);
-  scatter(broadleafA(), treeSpots.leafA, 0.15, true, true);
-  scatter(broadleafB(), treeSpots.leafB, 0.15, true, true);
-  scatter(pineTreeMid(), treeSpots.pineM, 0.15, false, true);
-  scatter(broadleafMid(), treeSpots.leafM, 0.15, false, true);
-  scatter(pineSimple(), treeSpots.pineS, 0.15, false, true);
-  scatter(leafSimple(), treeSpots.leafS, 0.15, false, true);
+  // Realistic trees (src/world/trees): tapered bent limbs + alpha-tested
+  // cards, grouped [bark, cards]; one InstancedMesh per type×variant×LOD.
+  const scatterTrees = (build: TreeBuild, spots: Spot[]) => {
+    if (!spots.length) return;
+    const im = new THREE.InstancedMesh(build.geometry, build.materials, spots.length);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    spots.forEach((sp, i) => {
+      e.set((rnd() - 0.5) * 0.04, sp.yaw, (rnd() - 0.5) * 0.04);
+      q.setFromEuler(e);
+      m.compose(new THREE.Vector3(sp.x, sp.y - 0.12, sp.z), q, new THREE.Vector3(sp.s, sp.s, sp.s));
+      im.setMatrixAt(i, m);
+      const b = 0.88 + rnd() * 0.22;
+      tint.setRGB(b * (0.97 + rnd() * 0.05), b * (0.98 + rnd() * 0.04), b * (0.95 + rnd() * 0.07));
+      im.setColorAt(i, tint);
+    });
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    im.castShadow = true;
+    im.receiveShadow = true;
+    im.customDepthMaterial = treeDepthMaterial(build);
+    im.computeBoundingSphere();
+    scene.add(im);
+  };
+  const BLOSSOM_SEEDS = [101, 202, 303];
+  const PINE_SEEDS = [707, 808, 909];
+  const suffixes = ['A', 'B', 'C'] as const;
+  BLOSSOM_SEEDS.forEach((sd, i) => scatterTrees(buildBlossomTree(sd, 'full'), treeSpots[`bl${suffixes[i]}` as TreeKey]));
+  PINE_SEEDS.forEach((sd, i) => scatterTrees(buildPineTree(sd, 'full'), treeSpots[`pine${suffixes[i]}` as TreeKey]));
+  scatterTrees(buildBlossomTree(BLOSSOM_SEEDS[0], 'mid'), treeSpots.blM);
+  scatterTrees(buildPineTree(PINE_SEEDS[0], 'mid'), treeSpots.pineM);
+  scatterTrees(buildBlossomTree(BLOSSOM_SEEDS[1], 'far'), treeSpots.blS);
+  scatterTrees(buildPineTree(PINE_SEEDS[1], 'far'), treeSpots.pineS);
   scatter(bushGeometry(false), shrubSpots, 0.05, false, true);
   scatter(bushGeometry(true), berrySpots, 0.05, false, true);
-  scatter(rockGeometry(), rockSpots, 0.05, false, true);
+
+  // Weathered boulders (src/world/rocks): scanned-material bodies with moss
+  // on the upper faces, half-sunk; small stones around the bases.
+  const scatterRocks = (rb: RockBuild, spots: Spot[]) => {
+    if (!spots.length) return;
+    const body = new THREE.InstancedMesh(rb.body, rockMaterials(), spots.length);
+    const moss = new THREE.InstancedMesh(rb.moss, mossMaterial(), spots.length);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    spots.forEach((sp, i) => {
+      e.set(0, sp.yaw, 0);
+      q.setFromEuler(e);
+      m.compose(new THREE.Vector3(sp.x, sp.y, sp.z), q, new THREE.Vector3(sp.s, sp.s, sp.s));
+      body.setMatrixAt(i, m);
+      moss.setMatrixAt(i, m);
+      const b = 0.86 + rnd() * 0.26;
+      tint.setRGB(b, b * (0.98 + rnd() * 0.04), b * (0.96 + rnd() * 0.05));
+      body.setColorAt(i, tint);
+    });
+    body.instanceMatrix.needsUpdate = true;
+    if (body.instanceColor) body.instanceColor.needsUpdate = true;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    moss.receiveShadow = true;
+    body.computeBoundingSphere();
+    moss.computeBoundingSphere();
+    scene.add(body);
+    scene.add(moss);
+  };
+  const nearRocks = [buildBoulder(11), buildBoulder(23), buildBoulder(47)];
+  nearRocks.forEach((rb, v) => scatterRocks(rb, rockSpots.filter((sp) => sp.v === v)));
+  scatterRocks(buildFarRock(71), rockSpots.filter((sp) => sp.v === 3));
+  if (stoneSpots.length) {
+    const stones = new THREE.InstancedMesh(buildStone(97), rockMaterials(), stoneSpots.length);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    stoneSpots.forEach((sp, i) => {
+      e.set(0, sp.yaw, 0);
+      q.setFromEuler(e);
+      m.compose(new THREE.Vector3(sp.x, sp.y, sp.z), q, new THREE.Vector3(sp.s, sp.s, sp.s));
+      stones.setMatrixAt(i, m);
+    });
+    stones.instanceMatrix.needsUpdate = true;
+    stones.castShadow = true;
+    stones.receiveShadow = true;
+    stones.computeBoundingSphere();
+    scene.add(stones);
+  }
 
   // ---- huts: clusters of 2–4 facing the path, grounded, merged ----
   const hutSpots: [number, number][] = [
