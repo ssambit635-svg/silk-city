@@ -4,6 +4,7 @@ import { CONFIG, clamp, lerp } from '../config';
 import { injectHeightFog } from './heightfog';
 import { mulberry32, paint, type CircleObstacle } from './props';
 import { plankSurface } from '../render/groundMaterials';
+import { addCircle, addObb } from './collision';
 import { DEM_RAW } from './demdata';
 import type { Heightfield } from './heightfield';
 
@@ -626,6 +627,29 @@ export function buildVillages(
       const key = `${seq[i]}:${variant}`;
       for (const part of ['frame', 'plank', 'plaster', 'stone', 'roof', 'win'] as const) pushInst(`${part}:${key}`, m4.clone());
       obstacles.push({ x: hx, z: hz, r: Math.max(t.w, t.d) * 0.6 * scale });
+      // Phase 1.21 colliders: body box + two front-wall segments flanking
+      // the door gap (spec: one footprint box per house, door as a gap;
+      // topY is roofline-high so it can never be jump-cleared).
+      {
+        const topY = gy + 9;
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+        const toWorld = (lx: number, lz: number) => ({
+          x: hx + (lx * cosY + lz * sinY) * scale,
+          z: hz + (-lx * sinY + lz * cosY) * scale,
+        });
+        const body = toWorld(0, -0.1);
+        addObb(body.x, body.z, (t.w / 2) * scale, (t.d / 2 - 0.1) * scale, yaw, topY);
+        const doorX = t.w * 0.18; // same expression as the prop placement below
+        const dx0 = -t.w / 2;
+        const dx1 = doorX - 0.5;
+        const fl = toWorld((dx0 + dx1) / 2, t.d / 2 - 0.1);
+        addObb(fl.x, fl.z, ((dx1 - dx0) / 2) * scale, 0.1 * scale, yaw, topY);
+        const dx2 = doorX + 0.5;
+        const dx3 = t.w / 2;
+        const fr = toWorld((dx2 + dx3) / 2, t.d / 2 - 0.1);
+        addObb(fr.x, fr.z, ((dx3 - dx2) / 2) * scale, 0.1 * scale, yaw, topY);
+      }
       houseCount++;
       ringAngles.push(ang);
 
@@ -678,6 +702,8 @@ export function buildVillages(
               .translate((fx + prevX) / 2, my + ry, (fz + prevZ) / 2);
             fenceGeos.push(paint(rail, '#6e563e'));
           }
+          // Phase 1.21: thin fence collider per segment (topY ~1 m: jumpable).
+          addObb((fx + prevX) / 2, (fz + prevZ) / 2, segLen / 2 + 0.06, 0.09, yawF - Math.PI / 2, my + 1.0);
         }
         prevX = fx;
         prevZ = fz;
@@ -833,6 +859,7 @@ function buildWell(scene: THREE.Scene, heights: Heightfield, x: number, y: numbe
   group.position.set(x, y - 0.04, z);
   scene.add(group);
   obstacles.push({ x, z, r: 1.7 });
+  addCircle(x, z, 1.7, y + 2.2); // Phase 1.21 well collider
   void heights;
 }
 
@@ -877,5 +904,6 @@ function buildShrine(
   group.rotation.y = yaw;
   scene.add(group);
   obstacles.push({ x, z, r: 2.0 });
+  addCircle(x, z, 2.0, y + 3.0); // Phase 1.21 shrine collider
   void heights;
 }

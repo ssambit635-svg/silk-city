@@ -6,7 +6,7 @@
 export const CONFIG = {
   world: {
     size: 2048, // metres, square island diorama (~2 km x 2 km)
-    segments: 256, // terrain mesh resolution (segments per side)
+    segments: 384, // procedural central terrain resolution (Phase 1.21: finer = feet match the visible mesh on slopes)
     seed: 1337,
     waterLevel: 0,
     bound: 2000, // soft world bound for actors (metres from centre) — ~2 km of walking from spawn
@@ -39,6 +39,13 @@ export const CONFIG = {
     gravity: -17,
     jumpVelocity: 6.4,
     turnRate: 14, // rad/s facing damp on foot
+    // Phase 1.21 collision (src/world/collision.ts): capsule radius for
+    // push-out tests, max step-up per substep, walkable-slope limit as
+    // 1-cos(45deg), and the fall-through respawn drop (m below terrain).
+    radius: 0.35,
+    stepUp: 0.35,
+    maxSlope: 0.293,
+    fallDrop: 2,
   },
   playerAnim: {
     // Samurai character + locomotion (src/player/player.ts). EVERY animation
@@ -142,7 +149,7 @@ export const CONFIG = {
     loadRadius: 800, // chunk rects within this distance of the player stay loaded
     unloadRadius: 960, // hysteresis: unload only beyond this
     buildPerFrame: 1, // generation budget per frame (background step, no hitches)
-    terrainSegments: 32, // 8 m vertices, matching the heightfield grid
+    terrainSegments: 64, // 4 m vertices (Phase 1.21: feet match the visible mesh on slopes)
     treeNearDistance: 300, // <300 m: detailed trees; <620 m: mid LOD; beyond: simple
     treeMidDistance: 620,
   },
@@ -244,14 +251,17 @@ export const CONFIG = {
     low: {
       pixelRatio: 1.0, shadowMap: 1024,
       grassTufts: 2400, grassFadeNear: 16, grassFadeFar: 30, chunkStride: 3,
+      chunkLoadRadius: 560, // Phase 1.21 draw-call budget (draw distance is a preset lever)
     },
     medium: {
       pixelRatio: 1.25, shadowMap: 2048,
       grassTufts: 8000, grassFadeNear: 30, grassFadeFar: 45, chunkStride: 1,
+      chunkLoadRadius: 700,
     },
     high: {
       pixelRatio: 1.5, shadowMap: 2048,
       grassTufts: 16000, grassFadeNear: 42, grassFadeFar: 80, chunkStride: 1,
+      chunkLoadRadius: 800, // = CONFIG.chunks.loadRadius (approved look)
     },
   },
   ground: {

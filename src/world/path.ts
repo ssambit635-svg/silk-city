@@ -8,7 +8,7 @@
  * colouring (worn dirt + slight depression), grass bare-patches and hut
  * orientation all query this one definition.
  */
-let PATH_ROUTES: [number, number][][] = [
+export let PATH_ROUTES: [number, number][][] = [
   // main: south coast → village → forest huts → NW spur
   [
     [8, 300],

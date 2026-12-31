@@ -825,6 +825,101 @@ carve +4.5 m below bank, chunk streaming ~11.5k instances around spawn, 15
 houses/17 obstacles) + procedural fallback regression (3-group terrain, 9
 legacy huts). In-browser visual pass still to confirm (sandbox has no browser).
 
+## Phase 1.21 — physics & bug pass (collision, bounds, draw calls, stray column, horse hidden)
+
+User review after 1.20: player walked through walls/fences/horse and floated
+or sank vs the ground; draw calls ~750; a tall tan column stood next to the
+character; the placeholder horse read as a legless blob with a floating
+saddle. Scope freeze for this pass: no visual/lighting/grass/village changes —
+collision, bounds, merging, hiding the horse, debug overlay only.
+
+**Collision decision — custom AABB/circle system, no physics engine.**
+`src/world/collision.ts`: capsule (r 0.35 m, config `player.radius`) vs a
+16 m spatial hash of circle colliders (tree trunks r 0.32*s, boulders,
+legacy props) and OBBs (houses, fence segments, horse body when it returns).
+cannon-es was rejected: the ground is an analytic heightfield and the
+controller is kinematic (velocity + heightAt snap is the "raycast down" — it
+samples the exact surface the mesh renders); a rigid-body engine would fight
+the heightfield/step/slope rules for zero gameplay gain, and its weight
+hurts the low preset. Player movement now sweeps in <=0.15 m substeps so a
+sprinting frame cannot tunnel through a thin fence. Step-up 0.35 m; slopes
+steeper than ~45 deg slide sideways instead of climbing. Each collider has
+a world-space `topY`: feet above `topY - 0.55` skip it, so 1 m fences are
+jumpable while house walls (topY = roofline) never are. Houses: body OBB +
+two front-wall OBBs flanking a 1.0 m door gap (doorX = 0.18*w, matching the
+prop placement). Chunk trees/rocks register with their chunk key and
+unregister on unload, using the SAME stride filter as the meshes (no
+invisible walls on low). Legacy procedural fallback registers its obstacle
+list as circles.
+
+**Feet-on-ground fix.** The visible terrain mesh was coarser than the
+heightfield the feet snapped to (chunks 8 m vertices, central mesh 256 seg ≈
+8 m), so on slopes the feet visibly floated/sank by up to ~1 m. Chunk terrain
+is now 4 m vertices (`chunks.terrainSegments: 64`) and the procedural central
+mesh 384 segments (~5.3 m). Near spawn (village pad) deviation measured 0.00 m
+headless over a 3 s walk.
+
+**Position bug root cause.** The debug reading (x -4120, z -1836, y 170) is
+only ~27 m from the DEM spawn (-4095, -1845, elev 171) — the player had NOT
+teleported; that is simply where walking (or a short fall-slide) ended, one
+metre under the pad surface because of the mesh-resolution mismatch above.
+Real defects found and fixed: (1) the soft bound silently scaled position
+with no feedback — it is still a hard clamp at `world.bound` (5600 DEM /
+2000 procedural) but now flags `boundsHit` in the overlay and logs nothing
+extra (clamp + visible flag); (2) there was no fall-through protection —
+now, if the feet end up > `player.fallDrop` (2 m) below the surface (checked
+BEFORE the landing snap, which would otherwise hide it), the player respawns
+at the last valid grounded spot with a console warning; (3) a floating
+origin was added exactly as spec'd: gameplay keeps world coordinates, but
+past 1 km from the current origin the scene is re-anchored (snapped to 16 m)
+and the camera (a scene child) shifts with it, keeping render-space numbers
+small.
+
+**Stray tan column — identified.** Not a bad-scale mesh: headless bounding
+boxes of every tree/rock geometry (all LODs) are sane. It was the far-LOD
+pine trunk at close range: chunk LOD bands were keyed by distance to the
+chunk CENTRE, so a tree at a chunk's near edge rendered as a far "puff on a
+stick" (bare 10 m trunk + puff blob) while the player stood beside it —
+reading as a tall tan column. Bands are now keyed by RECT distance to the
+chunk (the same metric that loads chunks), so near-edge trees always show
+full LOD at close range.
+
+**Draw calls (~750 -> target <150 on low).** Three structural cuts, no
+visual change: (1) trees/rocks moved from per-chunk InstancedMeshes to
+GLOBAL pools — one InstancedMesh per tree variant (kind x band x seed = 18)
+and per rock variant (body/moss/stones = 9), rebuilt on chunk/band/preset
+change; (2) draw distance became a preset lever (`chunkLoadRadius`:
+low 560 / medium 700 / high 800 m — high still equals the approved look);
+(3) houses were already instanced per part per type scene-wide (Phase 1.20),
+fences one merged mesh, grass/flowers are single player-following pools —
+unchanged. Terrain stays per-chunk (3 material groups each). Expected low
+total: terrain ~55-70 + trees 36 + rocks 9 + houses (frustum-culled) +
+grass/flowers/sky/post ≈ 130-150; the overlay `DRAW calls` line is the
+in-browser proof (no GPU in the sandbox to measure it headless).
+
+(Perf side-effect handled in passing: the finer 4 m chunk mesh tripled
+per-vertex `distToStream`/`distToPath` work during chunk builds (~102 ms ->
+~38 ms measured headless) by gating those calls per chunk rect with an exact
+segment-rect distance — identical colours, terms are zero beyond the gate.)
+
+**Horse hidden.** Per instruction the placeholder horse is not rebuilt or
+re-looked this pass: it is simply not added to the scene and never updated
+(mount/whistle disabled, zero draw calls, `horseCol` inactive). Its dynamic
+OBB path in collision.ts is ready for the rebuild phase.
+
+Debug overlay additions: `GROUND yes/no · collis hits N · falls N` (+
+`BOUND CLAMP` flag when clamped), alongside the existing fps/preset/draw
+calls/chunks/houses lines.
+
+Headless verification (Vite SSR + DEM injected via `setDemRaw`): 15 houses,
+334 house/fence colliders, 7822 total after chunk streaming, house-OBB
+ejection, tree push-out, player glued to ground while walking (0.00 m max
+deviation), fall-through respawn, world-bound clamp at 5600, feet-above-topY
+pass-over — ALL PASS, plus the procedural-fallback suite (185 legacy
+colliders, grounded/glued/respawn/bound) ALL PASS. `tsc` clean, build clean,
+`dem.bin` emitted. In-browser visual/draw-call confirmation still pending
+(sandbox has no browser).
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water
