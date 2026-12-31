@@ -1,0 +1,392 @@
+import * as THREE from 'three';
+import { BOT, WAVE, waveConfig } from './config';
+import { collideCircle, groundHeight, type Box, type Circle, type Gate } from './map';
+import type { ShotTarget } from './weapons';
+
+/*
+ * Ashigaru bots: primitive-built humanoids (indigo torso, spear, straw hat).
+ * AI: enter through a gate waypoint, then hunt the player; separation
+ * steering; spear wind-up/strike. Wave queue managed by BotManager.
+ * All logic runs headless (no DOM) so tests drive it with dt steps.
+ */
+
+let nextBotId = 1;
+
+const SKIN = ['#d9a066', '#c98d54', '#e2b07c'];
+const TORSO = ['#33415e', '#3d4a63', '#2e3d55', '#44506b'];
+
+function mulberry(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+type BotState = 'enter' | 'hunt' | 'windup' | 'dying' | 'gone';
+
+export interface PlayerLike {
+  pos: THREE.Vector3;
+  alive: boolean;
+}
+
+export class Bot {
+  readonly id = nextBotId++;
+  group = new THREE.Group();
+  pos = new THREE.Vector3(); // feet
+  hp: number;
+  maxHp: number;
+  speed: number;
+  damageAmt: number;
+  state: BotState = 'enter';
+  gate: Gate;
+  yaw = 0;
+  private vel = new THREE.Vector3();
+  private knock = new THREE.Vector3();
+  private walkPhase = Math.random() * 6;
+  private attackT = 0;
+  private cooldown = 0;
+  private flashT = 0;
+  private deathT = 0;
+  private struck = false;
+
+  private legL!: THREE.Group;
+  private legR!: THREE.Group;
+  private armR!: THREE.Group;
+  private armL!: THREE.Group;
+  private bodyParts: THREE.MeshStandardMaterial[] = [];
+
+  constructor(gate: Gate, hp: number, speed: number, damageAmt: number, seed: number) {
+    this.gate = gate;
+    this.hp = this.maxHp = hp;
+    this.speed = speed;
+    this.damageAmt = damageAmt;
+    this.pos.set(gate.x + (Math.random() - 0.5) * 2, 0, gate.z + (Math.random() - 0.5) * 3);
+    this.group.position.copy(this.pos);
+    this.build(seed);
+  }
+
+  private build(seed: number) {
+    const rnd = mulberry(seed * 7919 + 13);
+    const skin = new THREE.MeshStandardMaterial({ color: SKIN[(rnd() * SKIN.length) | 0], roughness: 0.8 });
+    const torsoMat = new THREE.MeshStandardMaterial({ color: TORSO[(rnd() * TORSO.length) | 0], roughness: 0.9 });
+    const legMat = new THREE.MeshStandardMaterial({ color: '#4a3b2c', roughness: 0.95 });
+    const strawMat = new THREE.MeshStandardMaterial({ color: '#8a7a52', roughness: 1 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: '#5a4130', roughness: 0.9 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: '#aab3bb', roughness: 0.35, metalness: 0.7 });
+    this.bodyParts = [skin, torsoMat];
+
+    const bx = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+      mesh.position.set(x, y, z);
+      mesh.castShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+
+    // legs (pivot at hip y=0.88)
+    const mkLeg = (sx: number) => {
+      const hip = new THREE.Group();
+      hip.position.set(sx, 0.88, 0);
+      this.group.add(hip);
+      bx(0.15, 0.8, 0.17, legMat, 0, -0.42, 0, hip);
+      bx(0.16, 0.09, 0.26, woodMat, 0, -0.83, 0.04, hip); // sandal foot
+      return hip;
+    };
+    this.legL = mkLeg(-0.13);
+    this.legR = mkLeg(0.13);
+
+    // torso + belt + collar
+    bx(0.52, 0.62, 0.3, torsoMat, 0, 1.19, 0, this.group);
+    bx(0.54, 0.1, 0.32, woodMat, 0, 0.92, 0, this.group);
+    bx(0.3, 0.12, 0.32, skin, 0, 1.48, 0, this.group); // neck/shoulders hint
+
+    // head + jingasa hat
+    bx(0.29, 0.32, 0.29, skin, 0, 1.68, 0, this.group);
+    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.2, 12), strawMat);
+    hat.position.set(0, 1.9, 0);
+    hat.castShadow = true;
+    this.group.add(hat);
+    bx(0.3, 0.09, 0.3, strawMat, 0, 1.82, 0, this.group); // hat brim band
+
+    // arms (pivot at shoulder y=1.42)
+    const mkArm = (sx: number) => {
+      const sh = new THREE.Group();
+      sh.position.set(sx, 1.42, 0);
+      this.group.add(sh);
+      bx(0.13, 0.55, 0.14, torsoMat, 0, -0.26, 0, sh);
+      bx(0.11, 0.1, 0.12, skin, 0, -0.58, 0, sh);
+      return sh;
+    };
+    this.armL = mkArm(-0.34);
+    this.armR = mkArm(0.34);
+
+    // spear in right hand, angled forward
+    const spear = new THREE.Group();
+    spear.position.set(0, -0.55, 0.05);
+    spear.rotation.x = Math.PI / 2 - 0.42; // shaft points forward +Z, slight up-tilt
+    this.armR.add(spear);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.5, 6), woodMat);
+    shaft.position.y = 0.5;
+    shaft.castShadow = true;
+    spear.add(shaft);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.34, 6), steelMat);
+    tip.position.y = 1.9;
+    spear.add(tip);
+  }
+
+  get alive() { return this.state !== 'dying' && this.state !== 'gone'; }
+
+  shotTarget(): ShotTarget {
+    return {
+      id: this.id,
+      head: new THREE.Vector3(this.pos.x, this.pos.y + 1.66, this.pos.z),
+      body: new THREE.Vector3(this.pos.x, this.pos.y + 1.05, this.pos.z),
+      alive: this.alive,
+    };
+  }
+
+  /** Returns true if this hit killed the bot. */
+  damage(amount: number, knockDir?: THREE.Vector3): boolean {
+    if (!this.alive) return false;
+    this.hp -= amount;
+    this.flashT = 0.14;
+    if (knockDir) this.knock.add(knockDir);
+    if (this.hp <= 0) {
+      this.state = 'dying';
+      this.deathT = 0;
+      return true;
+    }
+    return false;
+  }
+
+  update(
+    dt: number,
+    player: PlayerLike,
+    others: Bot[],
+    boxes: Box[],
+    circles: Circle[],
+    onPlayerHit: (dmg: number) => void,
+  ) {
+    // dying animation: tip over, then sink away
+    if (this.state === 'dying') {
+      this.deathT += dt;
+      const t = Math.min(1, this.deathT / 0.4);
+      this.group.rotation.x = -t * (Math.PI / 2) * 0.94;
+      if (this.deathT > 2.2) {
+        this.group.position.y = groundHeight(this.pos.x, this.pos.z) - (this.deathT - 2.2) * 0.5;
+      }
+      if (this.deathT > 3.2) {
+        this.state = 'gone';
+        this.group.visible = false;
+      }
+      return;
+    }
+    if (this.state === 'gone') return;
+
+    const px = player.pos.x, pz = player.pos.z;
+    let tx = px, tz = pz;
+    if (this.state === 'enter') {
+      tx = this.gate.insideX; tz = this.gate.insideZ;
+      const dx = tx - this.pos.x, dz = tz - this.pos.z;
+      if (dx * dx + dz * dz < 1.4 * 1.4) this.state = 'hunt';
+    }
+
+    const dx = tx - this.pos.x, dz = tz - this.pos.z;
+    const distToTarget = Math.hypot(dx, dz) || 0.001;
+    let vx = (dx / distToTarget) * this.speed;
+    let vz = (dz / distToTarget) * this.speed;
+
+    // separation from pack mates
+    for (const o of others) {
+      if (o === this || !o.alive) continue;
+      const sx = this.pos.x - o.pos.x, sz = this.pos.z - o.pos.z;
+      const d2 = sx * sx + sz * sz;
+      if (d2 < BOT.separation * BOT.separation && d2 > 1e-6) {
+        const d = Math.sqrt(d2);
+        const push = ((BOT.separation - d) / d) * this.speed * 2.6;
+        vx += sx * push;
+        vz += sz * push;
+      }
+    }
+
+    // attack state machine (hunt only)
+    const distToPlayer = Math.hypot(px - this.pos.x, pz - this.pos.z);
+    this.cooldown = Math.max(0, this.cooldown - dt);
+    if (this.state === 'hunt' && player.alive && distToPlayer < BOT.attackRange && this.cooldown <= 0) {
+      this.state = 'windup';
+      this.attackT = 0;
+      this.struck = false;
+    }
+    if (this.state === 'windup') {
+      this.attackT += dt;
+      // stop dead while winding up
+      vx *= 0.15; vz *= 0.15;
+      if (this.attackT >= BOT.windup && !this.struck) {
+        this.struck = true;
+        if (player.alive && distToPlayer < BOT.strikeRange) onPlayerHit(this.damageAmt);
+      }
+      if (this.attackT >= BOT.windup + BOT.recover) {
+        this.state = 'hunt';
+        this.cooldown = 0.5;
+      }
+    }
+
+    // knockback decay
+    this.knock.multiplyScalar(Math.max(0, 1 - dt * 7));
+    vx += this.knock.x;
+    vz += this.knock.z;
+
+    // smooth velocity
+    const k = Math.min(1, dt * 6);
+    this.vel.x += (vx - this.vel.x) * k;
+    this.vel.z += (vz - this.vel.z) * k;
+
+    this.pos.x += this.vel.x * dt;
+    this.pos.z += this.vel.z * dt;
+
+    const p = { x: this.pos.x, z: this.pos.z };
+    collideCircle(p, BOT.radius, boxes, circles, this.state !== 'enter');
+    this.pos.x = p.x;
+    this.pos.z = p.z;
+    // hard positional separation: never let two bodies overlap
+    for (const o of others) {
+      if (o === this || !o.alive) continue;
+      const sx = this.pos.x - o.pos.x, sz = this.pos.z - o.pos.z;
+      const minD = BOT.radius * 2;
+      const d2 = sx * sx + sz * sz;
+      if (d2 < minD * minD && d2 > 1e-9) {
+        const d = Math.sqrt(d2);
+        const push = (minD - d) / d;
+        this.pos.x += sx * push * 0.6;
+        this.pos.z += sz * push * 0.6;
+      }
+    }
+    this.pos.y = groundHeight(this.pos.x, this.pos.z);
+
+    // facing (model faces +Z)
+    const spd = Math.hypot(this.vel.x, this.vel.z);
+    if (spd > 0.15) {
+      const targetYaw = Math.atan2(this.vel.x, this.vel.z);
+      let d = targetYaw - this.yaw;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      this.yaw += d * Math.min(1, dt * 8);
+    }
+
+    // walk cycle + bob
+    this.walkPhase += dt * (2 + spd * 1.9);
+    const sw = Math.sin(this.walkPhase) * Math.min(1, spd / 2.5) * 0.55;
+    this.legL.rotation.x = sw;
+    this.legR.rotation.x = -sw;
+    this.armL.rotation.x = -sw * 0.7;
+
+    // spear arm: idle carry vs windup/strike
+    if (this.state === 'windup') {
+      const t = this.attackT;
+      if (t < BOT.windup) {
+        const u = t / BOT.windup;
+        this.armR.rotation.x = -0.5 - u * 1.5; // raise spear overhead/back
+      } else {
+        const u = Math.min(1, (t - BOT.windup) / 0.12);
+        this.armR.rotation.x = -2.0 + u * 2.5; // thrust forward-down
+      }
+    } else {
+      this.armR.rotation.x = -0.45 + Math.sin(this.walkPhase) * 0.06;
+    }
+
+    // hit flash decay
+    if (this.flashT > 0) {
+      this.flashT -= dt;
+      const e = Math.max(0, this.flashT / 0.14) * 1.6;
+      for (const m of this.bodyParts) {
+        m.emissive.setRGB(e, e * 0.12, e * 0.08);
+      }
+    } else {
+      for (const m of this.bodyParts) m.emissive.setRGB(0, 0, 0);
+    }
+
+    this.group.position.set(this.pos.x, this.pos.y + Math.abs(Math.sin(this.walkPhase)) * 0.035 * Math.min(1, spd / 2), this.pos.z);
+    this.group.rotation.y = this.yaw;
+  }
+}
+
+/* ---------------- wave manager ---------------- */
+
+export class BotManager {
+  bots: Bot[] = [];
+  private queue = 0;
+  private spawnTimer = 0;
+  private gateFlip = false;
+  private wave = 0;
+  private active = false;
+  onWaveCleared: ((wave: number) => void) | null = null;
+
+  constructor(
+    private scene: THREE.Scene,
+    private gates: Gate[],
+  ) {}
+
+  get aliveCount() { return this.bots.filter((b) => b.alive).length; }
+  get remaining() { return this.queue + this.aliveCount; }
+  get currentWave() { return this.wave; }
+
+  startWave(wave: number) {
+    this.wave = wave;
+    const cfg = waveConfig(wave);
+    this.queue = cfg.count;
+    this.spawnTimer = 0.4;
+    this.active = true;
+  }
+
+  reset(scene: THREE.Scene) {
+    for (const b of this.bots) scene.remove(b.group);
+    this.bots = [];
+    this.queue = 0;
+    this.active = false;
+    this.wave = 0;
+  }
+
+  findBot(id: number): Bot | undefined {
+    return this.bots.find((b) => b.id === id);
+  }
+
+  update(
+    dt: number,
+    player: PlayerLike,
+    boxes: Box[],
+    circles: Circle[],
+    onPlayerHit: (dmg: number) => void,
+  ) {
+    // spawning
+    if (this.active && this.queue > 0 && this.aliveCount < WAVE.maxAlive) {
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0) {
+        this.spawnTimer = WAVE.spawnInterval;
+        this.queue--;
+        this.gateFlip = !this.gateFlip;
+        const gate = this.gates[this.gateFlip ? 0 : 1];
+        const cfg = waveConfig(this.wave);
+        const bot = new Bot(gate, cfg.hp, cfg.speed, cfg.damage, (this.wave * 131 + this.bots.length * 17 + (Math.random() * 1000) | 0));
+        this.scene.add(bot.group);
+        this.bots.push(bot);
+      }
+    }
+
+    for (const b of this.bots) {
+      if (b.state !== 'gone') b.update(dt, player, this.bots, boxes, circles, onPlayerHit);
+    }
+    // prune fully gone
+    if (this.bots.some((b) => b.state === 'gone')) {
+      for (const b of this.bots) if (b.state === 'gone') this.scene.remove(b.group);
+      this.bots = this.bots.filter((b) => b.state !== 'gone');
+    }
+
+    if (this.active && this.queue === 0 && this.aliveCount === 0) {
+      this.active = false;
+      this.onWaveCleared?.(this.wave);
+    }
+  }
+}
