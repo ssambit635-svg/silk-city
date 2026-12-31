@@ -3,6 +3,7 @@ import { CONFIG, clamp, damp, dampAngle, lerp, smoothstep, wrapPi } from '../con
 import type { Heightfield } from '../world/heightfield';
 import { resolveObstacles, type CircleObstacle } from '../world/props';
 import { person, type KitPersonBones } from '../render/kit/person.js';
+import { MixamoCharacter } from './mixamo';
 
 /*
  * The samurai protagonist (Phase 1.17): a real animated character replacing
@@ -246,7 +247,7 @@ const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
 /* --------------------------------- rig types --------------------------------- */
 
-interface FootRig {
+export interface FootRig {
   side: 1 | -1; // +1 = character left (model +x), -1 = right
   leg: THREE.Bone;
   shin: THREE.Bone;
@@ -356,6 +357,14 @@ export class Player {
 
   private rig: SamuraiRig | null = null;
 
+  // --- external Mixamo character (Phase 1.19, async; samurai is fallback) ---
+  private ext: MixamoCharacter | null = null;
+  private extActive = false;
+  private activeFeet: FootRig[] = [];
+  private ikRoot: THREE.Object3D | null = null;
+  private curLegLen1 = 0;
+  private curLegLen2 = 0;
+
   // --- samurai animation state ---
   private gaitPhase = 0;
   private gaitAmp = 0; // 0 idle .. 1 full gait (blended ~blendTime)
@@ -394,6 +403,12 @@ export class Player {
       this.rig = null;
       this.buildFallback();
     }
+    if (this.rig) {
+      this.activeFeet = this.rig.feet;
+      this.ikRoot = this.rig.root;
+      this.curLegLen1 = this.rig.legLen1;
+      this.curLegLen2 = this.rig.legLen2;
+    }
     this.pos.y = heights.heightAt(this.pos.x, this.pos.z);
     this.resetFeet(heights);
     this.group.position.copy(this.pos);
@@ -406,6 +421,32 @@ export class Player {
         this.triangleCount += Math.round((g.index ? g.index.count : g.getAttribute('position').count) / 3);
       }
     });
+
+    // External Mixamo character (assets/mixamo/): loads async in the
+    // background; the samurai (or capsule fallback) stays visible until
+    // the GLB + clips are ready, then swaps in seamlessly.
+    this.ext = new MixamoCharacter();
+    const extHeights = heights;
+    this.ext.load().then((ok) => {
+      if (!ok || !this.ext || !this.ext.root) return;
+      this.extActive = true;
+      this.body.add(this.ext.root);
+      this.body.children.forEach((c) => {
+        if (c !== this.ext!.root) c.visible = false;
+      });
+      this.activeFeet = this.ext.feet;
+      this.ikRoot = this.ext.root;
+      this.curLegLen1 = this.ext.legLen1;
+      this.curLegLen2 = this.ext.legLen2;
+      this.resetFeet(extHeights);
+      this.triangleCount = 0;
+      this.ext.root.traverse((o) => {
+        if (o instanceof THREE.Mesh || o instanceof THREE.SkinnedMesh) {
+          const g = o.geometry;
+          this.triangleCount += Math.round((g.index ? g.index.count : g.getAttribute('position').count) / 3);
+        }
+      });
+    }).catch((err) => console.warn('[player] mixamo activation failed, fallback stays:', err));
   }
 
   /* ------------------------------ samurai build ------------------------------ */
@@ -772,10 +813,11 @@ export class Player {
     this.idleBlend = 1;
     this.airBlend = 0;
     this.landTimer = 0;
-    if (!this.rig) return;
+    const feet = this.extActive && this.ext ? this.ext.feet : this.rig?.feet;
+    if (!feet) return;
     const lx = Math.cos(this.yaw), lz = -Math.sin(this.yaw);
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-    for (const foot of this.rig.feet) {
+    for (const foot of feet) {
       const s = foot.side;
       foot.plant.set(
         this.pos.x + lx * s * CONFIG.playerAnim.stanceWidth + fx * 0.02, 0,
@@ -812,17 +854,16 @@ export class Player {
 
   /** Actual ankle (foot-bone) world position for the named foot. */
   getFootActual(side: 1 | -1, out: THREE.Vector3): THREE.Vector3 {
-    const rig = this.rig;
-    if (!rig) return out.copy(this.pos);
-    return out.copy(rig.feet[side === 1 ? 0 : 1].actualWorld);
+    const foot = this.activeFeet[side === 1 ? 0 : 1];
+    if (!foot) return out.copy(this.pos);
+    return out.copy(foot.actualWorld);
   }
 
   /** Two debug lines: foot world positions + planted drift in cm. */
   footDebugText(): string {
-    const rig = this.rig;
-    if (!rig || this.mounted) return '';
+    if (!this.activeFeet.length || this.mounted) return '';
     const lines: string[] = [];
-    for (const foot of rig.feet) {
+    for (const foot of this.activeFeet) {
       const a = foot.actualWorld;
       let state = 'swing';
       if (!this.grounded) state = 'air';
@@ -914,7 +955,9 @@ export class Player {
     this.group.position.set(this.pos.x, this.pos.y, this.pos.z);
     this.group.rotation.set(0, this.yaw, 0);
 
-    if (this.rig) {
+    if (this.extActive && this.ext) {
+      this.animateExternal(dt, wish, wishLen, sprint, heights, movedDist, yawDelta);
+    } else if (this.rig) {
       this.animateSamurai(dt, wish, wishLen, heights, movedDist, yawDelta);
     } else {
       // capsule fallback presentation (legacy bob/lean)
@@ -951,47 +994,8 @@ export class Player {
     const now = performance.now() / 1000;
     const dtSafe = Math.max(dt, 0.0001);
 
-    // --- state smoothing ---
-    this.speedSm = damp(this.speedSm, this.speed, 10, dt);
-    const yawRate = yawDelta / dtSafe;
-    this.yawRateSm = damp(this.yawRateSm, yawRate, 8, dt);
-    const fwdX = Math.sin(this.yaw), fwdZ = Math.cos(this.yaw);
-    const accelF = ((this.vel.x - this.prevVel.x) * fwdX + (this.vel.z - this.prevVel.z) * fwdZ) / dtSafe;
-    this.accelFwdSm = damp(this.accelFwdSm, accelF, 6, dt);
+    this.updateGaitCommon(dt, wish, wishLen, movedDist, yawDelta, heights);
 
-    // landing edge
-    if (this.grounded && !this.wasGrounded) {
-      this.resetFeet(heights);
-      this.landTimer = cfg.landTime;
-    }
-    if (!this.grounded) this.landTimer = 0;
-    else this.landTimer = Math.max(0, this.landTimer - dt);
-    this.wasGrounded = this.grounded;
-    this.airBlend = damp(this.airBlend, this.grounded ? 0 : 1, 12, dt);
-
-    // gait parameters from speed (walk blend 0 -> sprint blend 1)
-    this.sprintT = smoothstep(CONFIG.player.walkSpeed * 0.75, CONFIG.player.sprintSpeed * 0.92, this.speedSm);
-    this.strideCur = lerp(cfg.walkStride, cfg.sprintStride, this.sprintT);
-    this.dutyCur = lerp(cfg.dutyWalk, cfg.dutySprint, this.sprintT);
-    const gaitAmpTarget = this.grounded ? smoothstep(0.15, 1.1, this.speedSm) : 0;
-    const blendLambda = 3 / Math.max(cfg.blendTime, 0.01);
-    this.gaitAmp = damp(this.gaitAmp, gaitAmpTarget, blendLambda, dt);
-
-    // --- gait phase: driven by distance actually travelled (+ turning) ---
-    if (this.grounded) {
-      let equiv = movedDist + Math.abs(yawDelta) * cfg.turnStepRadius;
-      const anySwing = rig.feet.some((f) => f.prevU >= this.dutyCur);
-      if (this.speedSm < 0.8 && anySwing && wishLen < 0.1) equiv += dt * cfg.settlePhaseSpeed;
-      if (this.speedSm > 0.05 || Math.abs(yawDelta) > 0.0005 || equiv > 0) {
-        this.gaitPhase += (equiv / this.strideCur) * TWO_PI;
-      }
-    }
-    const idleTarget = this.grounded && this.speedSm < 0.3 && Math.abs(this.yawRateSm) < 0.25 ? 1 : 0;
-    this.idleBlend = damp(this.idleBlend, idleTarget, 7, dt);
-
-    // predicted stepping yaw (anticipates the wish direction while turning)
-    const wishYaw = wishLen > 0.05 ? Math.atan2(wish.x, wish.z) : this.yaw;
-    this.stepYawCur = this.yaw + clamp(wrapPi(wishYaw - this.yaw), -0.9, 0.9) * 0.75;
 
     this.computeFootTargets(dt, heights, wishLen);
     this.poseTorso(dt, wishLen, yawDelta);
@@ -1036,9 +1040,102 @@ export class Player {
     else this.animLabel = 'walking';
   }
 
+  /** Shared gait state (speed smoothing, phase by distance, land edge). */
+  private updateGaitCommon(dt: number, wish: THREE.Vector3, wishLen: number, movedDist: number, yawDelta: number, heights: Heightfield) {
+    const cfg = CONFIG.playerAnim;
+    const dtSafe = Math.max(dt, 0.0001);
+    // --- state smoothing ---
+    this.speedSm = damp(this.speedSm, this.speed, 10, dt);
+    const yawRate = yawDelta / dtSafe;
+    this.yawRateSm = damp(this.yawRateSm, yawRate, 8, dt);
+    const fwdX = Math.sin(this.yaw), fwdZ = Math.cos(this.yaw);
+    const accelF = ((this.vel.x - this.prevVel.x) * fwdX + (this.vel.z - this.prevVel.z) * fwdZ) / dtSafe;
+    this.accelFwdSm = damp(this.accelFwdSm, accelF, 6, dt);
+
+    // landing edge
+    if (this.grounded && !this.wasGrounded) {
+      this.resetFeet(heights);
+      this.landTimer = cfg.landTime;
+    }
+    if (!this.grounded) this.landTimer = 0;
+    else this.landTimer = Math.max(0, this.landTimer - dt);
+    this.wasGrounded = this.grounded;
+    this.airBlend = damp(this.airBlend, this.grounded ? 0 : 1, 12, dt);
+
+    // gait parameters from speed (walk blend 0 -> sprint blend 1)
+    this.sprintT = smoothstep(CONFIG.player.walkSpeed * 0.75, CONFIG.player.sprintSpeed * 0.92, this.speedSm);
+    this.strideCur = lerp(cfg.walkStride, cfg.sprintStride, this.sprintT);
+    this.dutyCur = lerp(cfg.dutyWalk, cfg.dutySprint, this.sprintT);
+    const gaitAmpTarget = this.grounded ? smoothstep(0.15, 1.1, this.speedSm) : 0;
+    const blendLambda = 3 / Math.max(cfg.blendTime, 0.01);
+    this.gaitAmp = damp(this.gaitAmp, gaitAmpTarget, blendLambda, dt);
+
+    // --- gait phase: driven by distance actually travelled (+ turning) ---
+    if (this.grounded) {
+      let equiv = movedDist + Math.abs(yawDelta) * cfg.turnStepRadius;
+      const anySwing = this.activeFeet.some((f) => f.prevU >= this.dutyCur);
+      if (this.speedSm < 0.8 && anySwing && wishLen < 0.1) equiv += dt * cfg.settlePhaseSpeed;
+      if (this.speedSm > 0.05 || Math.abs(yawDelta) > 0.0005 || equiv > 0) {
+        this.gaitPhase += (equiv / this.strideCur) * TWO_PI;
+      }
+    }
+    const idleTarget = this.grounded && this.speedSm < 0.3 && Math.abs(this.yawRateSm) < 0.25 ? 1 : 0;
+    this.idleBlend = damp(this.idleBlend, idleTarget, 7, dt);
+
+    // predicted stepping yaw (anticipates the wish direction while turning)
+    const wishYaw = wishLen > 0.05 ? Math.atan2(wish.x, wish.z) : this.yaw;
+    this.stepYawCur = this.yaw + clamp(wrapPi(wishYaw - this.yaw), -0.9, 0.9) * 0.75;
+  }
+
+  /** External Mixamo character frame: mixer poses the body, IK locks feet. */
+  private animateExternal(
+    dt: number,
+    wish: THREE.Vector3,
+    wishLen: number,
+    sprint: boolean,
+    heights: Heightfield,
+    movedDist: number,
+    yawDelta: number,
+  ) {
+    const ext = this.ext!;
+    this.updateGaitCommon(dt, wish, wishLen, movedDist, yawDelta, heights);
+    const wishYawDiff = wishLen > 0.05 ? wrapPi(Math.atan2(wish.x, wish.z) - this.yaw) : 0;
+    ext.lookTarget = this.lookTarget;
+    ext.updateMixer(dt, {
+      speed: this.speedSm, grounded: this.grounded, sprintHeld: sprint, wishYawDiff, wishLen,
+    });
+    this.group.updateMatrixWorld(true);
+    this.computeFootTargets(dt, heights, wishLen);
+    this.applyReachAssist(); // external branch: lowers the mixer hips bone
+    this.body.updateMatrixWorld(true);
+    if (this.grounded) {
+      for (const foot of this.activeFeet) {
+        foot.preLegQ.copy(foot.leg.quaternion);
+        foot.preShinQ.copy(foot.shin.quaternion);
+        foot.preFootQ.copy(foot.foot.quaternion);
+      }
+      for (const foot of this.activeFeet) this.solveLegIK(foot);
+    } else {
+      for (const foot of this.activeFeet) foot.isStance = false;
+    }
+    this.body.updateMatrixWorld(true);
+    for (const foot of this.activeFeet) {
+      foot.foot.getWorldPosition(foot.actualWorld);
+      if (foot.pendingCapture && this.grounded && foot.isStance) {
+        foot.plantActual.copy(foot.actualWorld);
+        foot.pendingCapture = false;
+        foot.hasPlantActual = true;
+      }
+    }
+    this.lastNow = performance.now() / 1000;
+    if (!this.grounded) this.animLabel = ext.stateLabel;
+    else if (this.landTimer > 0) this.animLabel = 'landing';
+    else this.animLabel = ext.stateLabel;
+  }
+
   /** Foot targets in world space: locked plants in stance, eased swings. */
   private computeFootTargets(_dt: number, heights: Heightfield, wishLen: number) {
-    const rig = this.rig!;
+    const feet = this.activeFeet;
     const cfg = CONFIG.playerAnim;
     const duty = this.dutyCur;
     const stride = this.strideCur;
@@ -1051,7 +1148,7 @@ export class Player {
     const velDirX = this.speed > 0.15 ? this.vel.x / this.speed : bodyFx;
     const velDirZ = this.speed > 0.15 ? this.vel.z / this.speed : bodyFz;
 
-    for (const foot of rig.feet) {
+    for (const foot of feet) {
       const s = foot.side;
       const u = (((this.gaitPhase + foot.offset) / TWO_PI) % 1 + 1) % 1;
       const stance = u < duty;
@@ -1210,25 +1307,37 @@ export class Player {
 
   /** Lower the hips just enough that planted feet stay reachable (slope steps). */
   private applyReachAssist() {
-    const rig = this.rig!;
     if (!this.grounded) return;
-    const maxReach = rig.legLen1 + rig.legLen2 - 0.015;
+    const maxReach = this.curLegLen1 + this.curLegLen2 - 0.015;
     let extra = 0;
-    for (const foot of rig.feet) {
+    for (const foot of this.activeFeet) {
       const planted = foot.isStance || this.idleBlend > 0.4;
       if (!planted) continue;
       foot.leg.getWorldPosition(_v1);
       const d = _v1.distanceTo(foot.targetWorld);
       if (d > maxReach) extra = Math.max(extra, d - maxReach);
     }
-    if (extra > 0) {
-      rig.bones.hips.position.y -= Math.min(extra * 0.9, 0.14);
+    if (extra <= 0) return;
+    const drop = Math.min(extra * 0.9, 0.14);
+    if (this.extActive && this.ext?.hipsBone) {
+      // external skeleton: push the (mixer-driven) hips bone down in its
+      // parent space along world-down; the mixer re-poses it next frame
+      // and this re-applies, so the dip persists without accumulating.
+      const hips = this.ext.hipsBone;
+      hips.parent?.getWorldQuaternion(_q1);
+      _q1.invert();
+      _v1.set(0, -1, 0).applyQuaternion(_q1).normalize();
+      hips.position.addScaledVector(_v1, drop);
+    } else if (this.rig) {
+      this.rig.bones.hips.position.y -= drop;
     }
   }
 
   /** Convert a world-space quaternion into the model root's local space. */
   private toModelQuat(worldQ: THREE.Quaternion, out: THREE.Quaternion): THREE.Quaternion {
-    this.rig!.root.getWorldQuaternion(_qRoot);
+    const root = this.ikRoot;
+    if (!root) return out.copy(worldQ);
+    root.getWorldQuaternion(_qRoot);
     out.copy(_qRoot).invert().multiply(worldQ);
     return out;
   }
@@ -1253,10 +1362,9 @@ export class Player {
 
   /** Two-bone IK: hip->knee aim, knee->ankle aim, then foot orientation. */
   private solveLegIK(foot: FootRig) {
-    const rig = this.rig!;
-    const root = rig.root;
-    const l1 = rig.legLen1;
-    const l2 = rig.legLen2;
+    const root = this.ikRoot!;
+    const l1 = this.curLegLen1;
+    const l2 = this.curLegLen2;
 
     foot.leg.getWorldPosition(_v1);
     const hipModel = root.worldToLocal(_v1.clone());
@@ -1402,7 +1510,16 @@ export class Player {
     this.lastNow = now;
     this.time += dt;
 
-    if (this.rig) {
+    if (this.extActive && this.ext) {
+      this.ext.lookTarget = this.lookTarget;
+      this.ext.setRidingPose(dt);
+      this.body.updateMatrixWorld(true);
+      for (const foot of this.ext.feet) {
+        foot.foot.getWorldPosition(foot.actualWorld);
+        foot.isStance = false;
+      }
+      this.animLabel = 'riding';
+    } else if (this.rig) {
       const b = this.rig.bones;
       const breathe = Math.sin((this.time * TWO_PI) / CONFIG.playerAnim.breathPeriod);
       b.hips.position.set(0, this.rig.hipsRestY - 0.03, 0);

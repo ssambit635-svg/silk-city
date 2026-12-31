@@ -697,6 +697,50 @@ stylised low-poly at game distance; the back is covered by coat + chest
 plate (sheet shows a bare back — the armour requirement wins); the chest
 panel edge is visible where skin meets wrap cloth.
 
+## Phase 1.19 — Mixamo character integration (loader ready, assets pending upload)
+
+`src/player/mixamo.ts` + Player wiring: loads the Mixamo GLB with
+GLTFLoader and the in-place FBX clips with FBXLoader through one
+AnimationMixer (bone-name binding, flexible Mixamo/plain name matching).
+State machine in `CONFIG.mixamo` (driven by player speed): idle <0.3 m/s
+(+ turn-in-place via wish-vs-facing error), walk 0.3-2.5, run 2.5-5.5,
+sprint >5.5 with Shift held; jump while airborne. 0.2 s crossfades;
+walk/run/sprint playback rate scales toward speed/clipNominal so stride
+matches ground speed. Clip -> state mapping (exact filenames expected in
+`assets/mixamo/`, see its README): `Fight Idle To Standing Idle.fbx` ->
+idle (standing tail looped), `Crouched Walking.fbx` -> walk, `Sprint.fbx`
+-> run (slowed) + sprint, `Walking Left Turn.fbx` / `Running Right
+Turn.fbx` -> turn-in-place, `Running Jump.fbx` -> jump, `Sprinting
+Forward Roll.fbx` unused. FBX hip position tracks are auto-scaled to the
+GLB skeleton's rest hip height (cm vs m safe). The character is aligned
+(toe direction -> +z) and scaled to 1.8 m. Movement physics, controls,
+camera, HUD and world are unchanged; clips are in-place only.
+
+Feet: after `mixer.update()` the Player's world-locked foot plants +
+two-bone IK + hip-lowering (the proven Phase 1.17/1.18 system, now run on
+the Mixamo bones) place the feet; terrain height comes from the
+heightfield (`CONFIG.mixamo.ikGroundRayLength` documents the search
+depth). While airborne the jump clip plays unobstructed. Riding poses
+the Mixamo legs/arms onto the horse after the idle clip.
+
+Blink method: **eyelid meshes** (small skin-coloured ellipsoids derived
+from the head bone, scaled open<->closed every 2-6 s for 120 ms), unless
+the GLB ships a blink/eyelid morph target, in which case that morph is
+driven instead (auto-detected, logged at startup). Camera gaze within
+5 m is a slight head turn (GLB eyes are textured, not separate eyeballs).
+
+**Asset status: NOT yet in the repo.** The workspace contains only a
+screenshot of the filenames; no .glb/.fbx ever arrived in
+`assets/mixamo/` or the uploads. Integration was verified with dummy
+files: Vite glob (`/assets/mixamo/*.{glb,fbx}` ?url) resolves and bundles
+them, and with files missing/corrupt the loader warns and the procedural
+samurai fallback keeps rendering/animating (headless: load() resolves
+false, samurai test suite still 24/24 incl. <1 cm planted drift, world
+harness 28/28, build passes). To finish: upload the eight files into
+`assets/mixamo/` on this branch (GitHub web UI or git), then verify the
+[console] `[mixamo] character ready` line and re-measure walk/sprint
+foot drift with the **V** overlay on the real model.
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water

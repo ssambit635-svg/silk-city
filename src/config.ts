@@ -61,6 +61,25 @@ export const CONFIG = {
     eyeCameraRange: 5, // within this distance (m) the eyes seek the camera
     footKey: 'KeyV', // dev key: foot positions + drift in the debug overlay
   },
+  mixamo: {
+    // External Mixamo character + in-place clips (src/player/mixamo.ts).
+    // Files live in assets/mixamo/ (see assets/mixamo/README.md for the
+    // exact expected names). If anything fails to load, the procedural
+    // samurai stays as the visible fallback — the game never breaks.
+    modelHeight: 1.8, // metres; the GLB is auto-scaled to this height
+    crossfade: 0.2, // seconds between animation states
+    idleMaxSpeed: 0.3, // m/s below this = idle (or turn-in-place)
+    walkMaxSpeed: 2.5, // m/s below this = walk
+    runMaxSpeed: 5.5, // m/s below this = run; above (+Shift) = sprint
+    turnYawThreshold: 0.35, // rad of wish-vs-facing error that triggers a turn clip
+    clipSpeedWalk: 1.4, // nominal in-place speed of the walk clip (m/s)
+    clipSpeedRun: 3.4, // nominal speed of the run clip (Sprint.fbx slowed)
+    clipSpeedSprint: 5.4, // nominal speed of the sprint clip (m/s)
+    playbackRateMin: 0.55,
+    playbackRateMax: 1.7,
+    idleTrimStart: 0.55, // Fight-Idle->Standing clip: keep the standing tail
+    ikGroundRayLength: 4, // metres below a foot bone searched for terrain
+  },
   horse: {
     walkSpeed: 2.6,
     trotSpeed: 7.2,
