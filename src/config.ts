@@ -73,18 +73,34 @@ export const CONFIG = {
   },
   spawn: { x: 0, z: 74 }, // village plateau
   grass: {
-    // Scale rule: blades are real-world sized — tuft height 0.3..0.9 units
-    // against the 1.8-unit player. Geometry carries the curve; instances vary it.
+    // Tall wild grass (src/world/grass): curved tapered blades 0.55–1.15 m,
+    // straw-yellow tips over olive bases, instanced tufts pooled around the
+    // player. Density is full inside denseRadius and thins (shader fade) to
+    // zero at radius; far tufts recycle behind the player as they travel.
     count: 7200, // instanced tufts in the pool around the player
-    bladesPerTuft: 13, // many blades per tuft: meadow carpet, not spikes
-    radius: 120, // metres; no grass beyond this
-    denseRadius: 70, // full density inside this; thins out smoothly to radius
-    resscatterDistance: 30, // re-scatter when the player moves this far (m)
-    windStrength: 0.24, // shader sway amplitude
+    bladesPerTuft: 9, // curved blades per tuft (spec 7–12)
+    radius: 62, // metres; grass density reaches zero here
+    denseRadius: 25, // full density inside this; thins smoothly to radius
+    resscatterDistance: 26, // recycle far tufts when the player moves this far (m)
+    windStrength: 0.24, // shader sway amplitude (legacy knob, see grass.ts)
     windSpeed: 1.4, // shader sway speed multiplier
     playerBendRadius: 1.5, // blades bend aside within this distance of the player (m)
-    playerBendStrength: 0.45, // how far blades lean away when brushed
+    playerBendStrength: 0.5, // how far blades lean away when brushed
     barePathDistance: 2.8, // no grass this close to the dirt path (m)
+  },
+  veg: {
+    // Realistic vegetation rebuild (src/world/trees|grass|rocks).
+    blossomClustersFull: 400, // crossed blossom cards per full tree (spec 300–900)
+    blossomClustersMid: 130,
+    weepingStrandsFull: 64, // hanging flower strands per weeping tree (spec 40–80)
+    weepingStrandsMid: 38,
+    pineRingsFull: 16, // drooping needle-card rings (spec 14–18)
+    pineRingsMid: 9,
+    grassHeightMin: 0.55, // metres, shortest blade in a tuft
+    grassHeightMax: 1.15, // metres, tallest blade in a tuft
+    wildflowerEvery: 12, // ~1 flowering sprig per this many tufts
+    treeFullM: 60, // player-distance tree LOD: full detail inside this (chunks)
+    treeMidM: 150, // simplified crown to here; billboards beyond
   },
   flowers: {
     clumps: 90, // flower patches scattered on grassland (static, island-wide)

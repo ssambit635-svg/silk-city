@@ -6,6 +6,7 @@ import { Heightfield } from '../world/heightfield';
 import { buildTerrain } from '../world/terrain';
 import { buildProps, type CircleObstacle } from '../world/props';
 import { buildGrass, buildFlowers, type GrassField, type FlowerField } from '../world/grass';
+import { updateTreeWind } from '../world/trees/index';
 import { Sky } from '../world/sky';
 import { LookPost } from '../world/post';
 import { ChunkManager } from '../world/chunks';
@@ -167,6 +168,7 @@ export class Game {
     }
 
     this.grass.update(dt, this.tmpFocus);
+    updateTreeWind(this.clock.elapsedTime);
     this.flowers.update(dt, this.tmpFocus);
     this.terrain.update(dt); // drifting water normals
     this.chunks.update(dt, this.tmpFocus); // streaming outer world (1 chunk/frame budget)
@@ -186,7 +188,7 @@ export class Game {
         postMs: this.post.active ? this.post.costMs : undefined,
         postLabel: this.post.bloomEnabled ? 'look' : 'look (no bloom)',
         chunks: this.chunks.stats.loaded,
-        instances: this.chunks.stats.instances + CONFIG.grass.count,
+        instances: this.chunks.stats.instances + this.grass.tuftCount + this.flowers.flowerCount,
         speed,
         mounted: this.mounted,
         gait: this.mounted ? this.horse.gait : this.player.grounded ? (speed > 5 ? 'sprinting' : speed > 0.6 ? 'walking' : 'standing') : 'jumping',

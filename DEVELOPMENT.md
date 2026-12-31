@@ -314,6 +314,71 @@ environment is built from CC0 photogrammetry scans via the kit rather
 than .blend files. A Blender bake (huts/hero rocks → GLB) remains possible
 as a later phase without touching gameplay code.
 
+## Phase 1.11 — realistic vegetation & rocks (trees/grass/rocks rebuild)
+
+Replaced the cartoon primitives (icosahedron canopies, cone grass, smooth
+sphere rocks) with original procedural components in `src/world/trees/`,
+`src/world/grass/` (rewritten) and `src/world/rocks/`. Lighting/HDR sky/fog
+and the kit `Look` pipeline are untouched, as are player, controls, camera
+rig, HUD and game rules.
+
+- **Trees**: tapered bent tube limbs (3 branching levels, kit `pine_bark`
+  scan, dark twisted read). Blossom: ~400 crossed alpha-tested blossom
+  cards per tree (original canvas texture, 12–20 five-petal flowers with
+  darker pink centres on white/pale-pink, sparse at the rim so sky shows
+  through). Weeping purple: 64 hanging strand ribbons (#8a4fc4→#c58ae0)
+  with soft green leaf cards between. Pine: 16 drooping needle-card rings
+  on a thin trunk. 3 variants per type, scale 0.7–1.4, random yaw. LODs:
+  full / mid (fewer cards) / crossed silhouette billboards. Chunk bands are
+  now player-distance: full <60 m, mid <150 m (`CONFIG.veg`); the static
+  central-valley props keep their 300/620 m bands. Crown sway runs on a
+  shared shader clock (`updateTreeWind`, driven from game.ts); trees use
+  alpha-tested depth materials so card shadows aren't solid quads. No
+  exposed spheres/cones — primitives are always covered by cards/limbs.
+- **Grass**: 7,200 instanced tufts × 9 curved tapered 3-segment blades
+  (0.55–1.15 m, straw-yellow tips over olive bases, occasional pale patch),
+  pooled around the player in ONE InstancedMesh. Full density inside 25 m,
+  dither-fade thinning to zero at 62 m in the shader; only tufts beyond
+  48 m recycle (into the fade ring) as the player travels, so the ground
+  underfoot never pops. Vertex-shader wind: travelling gust wave + fast
+  local flutter; blades bend away from the player within ~1.5 m. White
+  wildflower sprigs (3 thin stems, 5-petal heads, yellow centres) at ~1 per
+  12 tufts = 600 instances, same wind/fade. Placement avoids the dirt path,
+  water, steep slopes and obstacle footprints. A player-following pool is
+  used instead of per-chunk instances on purpose: walking-density grass in
+  static per-chunk scatters would need hundreds of thousands of instances;
+  the pool guarantees the same density/fade rules everywhere, and tuft +
+  flower counts are included in the debug overlay's instance total.
+- **Rocks**: noise-displaced boulders at real size (1–3 m, half-sunk so
+  ~1/3 is buried) with moss vertex-painted on upward faces and the kit
+  `rock_face_03` CC0 scan; squashed far chunks for steep slope outcrops;
+  2–4 small stones scattered at every boulder base. Deterministic
+  procedural geometry is the baseline (no network dependency, identical in
+  headless tests). The kit's scanned `model('boulder_01')` / `model('rock_07')`
+  GLBs are deliberately NOT the baseline — they stream over the network and
+  would break the offline deterministic build; swapping them in later is a
+  drop-in at the rocks module if desired.
+
+Deviation/constraint notes:
+- No Blender binary in the sandbox (unchanged from the Phase 1.10 note):
+  everything above is procedural Three.js geometry + original canvas
+  textures + CC0 kit scans. No photo/screenshot/game asset was copied.
+- `look.check(player, {person:true})` remains pending a real browser run
+  (sandbox has no WebGL; Poly Haven unreachable from here). New pending
+  browser checks from this phase: blossom/weeping silhouettes and grass
+  readability at phone size, draw calls (target <400; the overlay shows
+  live calls + instance totals), and 30 fps on mid-range Android.
+
+Verified headless (tsx harness, 27/27): spawn height 2.20 m unchanged; all
+3 tree kinds × 3 LODs build grouped, finite geometry (blossom full
+11,625 verts ≈ 3.9k tris, weeping full 3 groups incl. leaves, pine rings
+top out at 8.4 m); deterministic boulder/moss/stone geometry; tuft = 162
+verts, maxY 0.95 m; wildflower sprig = 189 verts; central props build 15
+tree instanced meshes + 9 rock/moss meshes, 122 obstacles; grass pool
+recycles around a travelled focus; outer chunks at the south focus:
+36 loaded / 7,056 instances / 205 chunk tree meshes. `tsc --noEmit`
+clean, `npm run build` passes.
+
 ## Phase 1 scope (done criteria)
 
 - [x] ~2 km × 2 km procedural island: grassland, forest-edge, rocky hills, coastline + water

@@ -3,17 +3,23 @@ import { CONFIG, clamp, smoothstep } from '../config';
 import { detailNoise, distToStream, type Heightfield } from './heightfield';
 import { injectHeightFog } from './heightfog';
 import { grassSurface } from '../render/groundMaterials';
+import { mulberry32 } from './props';
 import {
-  broadleafA,
-  broadleafMid,
-  leafSimple,
-  mulberry32,
-  pineSimple,
-  pineTreeA,
-  pineTreeMid,
-  rockGeometry,
-} from './props';
-import { flowerGeometry, patchGrassShader, type GrassShader } from './grass';
+  buildBlossomTree,
+  buildWeepingTree,
+  buildPineTree,
+  treeDepthMaterial,
+  type TreeBuild,
+  type TreeLod,
+} from './trees/index';
+import {
+  buildBoulder,
+  buildFarRock,
+  buildStone,
+  rockMaterials,
+  mossMaterial,
+  type RockBuild,
+} from './rocks/index';
 
 /*
  * Chunked outer world — everything beyond the central 2048 m valley square.
@@ -25,13 +31,14 @@ import { flowerGeometry, patchGrassShader, type GrassShader } from './grass';
  *   player and unload beyond unloadRadius (hysteresis). At most
  *   buildPerFrame chunks generate per frame (background step); spot placement
  *   is seeded per chunk (chunkSeed) so a given spot always looks identical.
- * - Per chunk: terrain mesh, instanced trees (3 player-distance LOD bands:
- *   detailed <300 m, mid <620 m, simple beyond — rebuilt when a chunk crosses
- *   a band), instanced rocks, and instanced flower patches in the near band.
- *   Grass remains the player-following instanced pool in world/grass.ts: a
- *   static per-chunk scatter cannot hold walking-distance density without
- *   hundreds of thousands of instances, and the pool guarantees the
- *   "nothing beyond 120 m, smooth thinning" rule everywhere.
+ * - Per chunk: terrain mesh, instanced realistic trees (blossom / weeping
+ *   purple / pine from src/world/trees, 3 variants each; player-distance LOD
+ *   bands: full <60 m, mid <150 m, billboards beyond — rebuilt when a chunk
+ *   crosses a band), and mossy boulders + small stones (src/world/rocks).
+ *   Grass + wildflowers remain the player-following instanced pool in
+ *   world/grass.ts: a static per-chunk scatter cannot hold walking-distance
+ *   density without hundreds of thousands of instances, and the pool
+ *   guarantees the "dense near, thinning to zero at ~62 m" rule everywhere.
  * - Beyond the loaded ring: a far ocean disc and a jagged silhouette ridge
  *   ring that follows the player (snapped to the chunk grid), so the horizon
  *   never shows the world edge. Height/stream fog softens the seams.
@@ -39,13 +46,15 @@ import { flowerGeometry, patchGrassShader, type GrassShader } from './grass';
 
 type Band = 0 | 1 | 2;
 
+type TreeKind = 'pine' | 'blossom' | 'weep';
 interface TreeSpot {
   x: number;
   z: number;
   y: number;
   yaw: number;
   s: number;
-  pine: boolean;
+  kind: TreeKind;
+  v: number; // variant 0..2
 }
 interface Spot {
   x: number;
@@ -53,6 +62,7 @@ interface Spot {
   y: number;
   yaw: number;
   s: number;
+  v?: number; // rock variant (3 = far chunk)
 }
 interface Chunk {
   cx: number;
@@ -60,11 +70,10 @@ interface Chunk {
   group: THREE.Group;
   terrainGeo: THREE.BufferGeometry;
   treeMeshes: THREE.InstancedMesh[];
-  rockMesh: THREE.InstancedMesh | null;
-  flowerMesh: THREE.InstancedMesh | null;
+  rockMeshes: THREE.InstancedMesh[];
   trees: TreeSpot[];
   rocks: Spot[];
-  flowers: Spot[];
+  stones: Spot[];
   band: Band;
   instances: number;
 }
@@ -84,9 +93,6 @@ const PAL = {
   wetRock: new THREE.Color('#55504a'),
 };
 const WHITE_TINT = new THREE.Color('#ffffff');
-const FLOWER_PALETTE = ['#6b9aff', '#ff9a3d', '#ffffff', '#ff5a4a', '#ff9ecf', '#ffd75e'].map(
-  (c) => new THREE.Color(c),
-);
 
 /** Deterministic per-chunk seed (same spot => same world, every session). */
 function chunkSeed(cx: number, cz: number): number {
@@ -103,13 +109,13 @@ export class ChunkManager {
   private root = new THREE.Group();
   private chunks = new Map<string, Chunk>();
   private terrainMat: THREE.Material;
-  private propMat: THREE.Material;
-  private flowerMat: THREE.MeshStandardMaterial;
-  private treeGeos: { pine: THREE.BufferGeometry; leaf: THREE.BufferGeometry }[];
-  private rockGeo: THREE.BufferGeometry;
-  private flowerGeo: THREE.BufferGeometry;
+  private treeSets: Record<TreeKind, Record<TreeLod, TreeBuild[]>>;
+  private nearRocks: RockBuild[];
+  private farRock: RockBuild;
+  private stoneGeo: THREE.BufferGeometry;
+  private rockMat: THREE.Material;
+  private mossMat: THREE.Material;
   private silhouette: THREE.Mesh;
-  private windTime = 0;
 
   constructor(private heights: Heightfield, scene: THREE.Scene) {
     scene.add(this.root);
@@ -118,32 +124,26 @@ export class ChunkManager {
     // matte and dull; biome vertex colours tint it by <=15% (see biomeColor).
     this.terrainMat = grassSurface();
 
-    this.propMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.9,
-      metalness: 0,
-      flatShading: true,
-      side: THREE.DoubleSide,
-      envMapIntensity: 0.5,
+    // Realistic trees (src/world/trees): 3 variants per kind per LOD, built
+    // once and shared by every chunk's instanced meshes.
+    const mkSet = (
+      fn: (seed: number, lod: TreeLod) => TreeBuild,
+      seeds: number[],
+    ): Record<TreeLod, TreeBuild[]> => ({
+      full: seeds.map((sd) => fn(sd, 'full')),
+      mid: seeds.map((sd) => fn(sd, 'mid')),
+      far: seeds.map((sd) => fn(sd, 'far')),
     });
-    injectHeightFog(this.propMat);
-
-    this.flowerMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      side: THREE.DoubleSide,
-      roughness: 0.9,
-      metalness: 0,
-      envMapIntensity: 0.3,
-    });
-    patchGrassShader(this.flowerMat, 0.55);
-
-    this.treeGeos = [
-      { pine: pineTreeA(), leaf: broadleafA() },
-      { pine: pineTreeMid(), leaf: broadleafMid() },
-      { pine: pineSimple(), leaf: leafSimple() },
-    ];
-    this.rockGeo = rockGeometry();
-    this.flowerGeo = flowerGeometry();
+    this.treeSets = {
+      pine: mkSet(buildPineTree, [707, 808, 909]),
+      blossom: mkSet(buildBlossomTree, [101, 202, 303]),
+      weep: mkSet(buildWeepingTree, [404, 505, 606]),
+    };
+    this.nearRocks = [buildBoulder(11), buildBoulder(23), buildBoulder(47)];
+    this.farRock = buildFarRock(71);
+    this.stoneGeo = buildStone(97);
+    this.rockMat = rockMaterials();
+    this.mossMat = mossMaterial();
 
     // Far ocean disc under the central one: water continues to the horizon
     // everywhere the legacy disc (radius ~1.47 km around the origin) ends.
@@ -205,15 +205,7 @@ export class ChunkManager {
     return mesh;
   }
 
-  update(dt: number, focus: THREE.Vector3) {
-    // Shared chunk-flower wind (same shader patch as the meadow flowers).
-    this.windTime += dt * CONFIG.grass.windSpeed;
-    const shader = this.flowerMat.userData.shader as GrassShader | undefined;
-    if (shader?.uniforms) {
-      (shader.uniforms.uWindTime as { value: number }).value = this.windTime;
-      (shader.uniforms.uPlayerXZ as { value: THREE.Vector2 }).value.set(focus.x, focus.z);
-    }
-
+  update(_dt: number, focus: THREE.Vector3) {
     const size = CONFIG.chunks.size;
     const loadR = CONFIG.chunks.loadRadius;
     const unloadR = CONFIG.chunks.unloadRadius;
@@ -256,7 +248,7 @@ export class ChunkManager {
       }
     }
 
-    // LOD band changes rebuild that chunk's tree/flower meshes.
+    // LOD band changes rebuild that chunk's tree meshes.
     for (const chunk of this.chunks.values()) {
       const centerDist = Math.hypot(
         chunk.cx * size + size / 2 - focus.x,
@@ -280,8 +272,8 @@ export class ChunkManager {
   }
 
   private bandFor(centerDist: number): Band {
-    if (centerDist < CONFIG.chunks.treeNearDistance) return 0;
-    if (centerDist < CONFIG.chunks.treeMidDistance) return 1;
+    if (centerDist < CONFIG.veg.treeFullM) return 0;
+    if (centerDist < CONFIG.veg.treeMidM) return 1;
     return 2;
   }
 
@@ -366,10 +358,19 @@ export class ChunkManager {
       if (h > 12) accept = Math.max(accept, 0.55); // slope forest is dense
       if (rnd() > accept) continue;
       const pine = h >= CONFIG.props.coniferMinH || (h > 12 && moist > 0.66);
-      trees.push({ x, z, y: h - 0.06, yaw: rnd() * Math.PI * 2, s: 0.8 + rnd() * 0.6, pine });
+      const kind: TreeKind = pine
+        ? 'pine'
+        : rnd() < 0.5 && (distToStream(x, z) < 70 || moist > 0.6)
+          ? 'weep'
+          : 'blossom';
+      trees.push({
+        x, z, y: h - 0.06, yaw: rnd() * Math.PI * 2,
+        s: 0.7 + rnd() * 0.7, kind, v: Math.floor(rnd() * 3),
+      });
     }
 
     const rocks: Spot[] = [];
+    const stones: Spot[] = [];
     attempts = 0;
     while (rocks.length < 22 && attempts++ < 160) {
       const x = originX + rnd() * size;
@@ -378,26 +379,26 @@ export class ChunkManager {
       if (h < 0.4) continue;
       if (distToStream(x, z) < 4) continue;
       const slope = this.heights.slopeAt(x, z);
+      const s = Math.min(1.9, (0.5 + rnd() * 1.0) * (slope > 0.35 ? 1.5 : 1));
+      const far = slope > 0.35 && rnd() < 0.5;
       rocks.push({
         x,
         z,
-        y: h - 0.15,
+        y: h - s * 0.34,
         yaw: rnd() * Math.PI * 2,
-        s: (0.5 + rnd() * 1.8) * (slope > 0.35 ? 1.6 : 1),
+        s,
+        v: far ? 3 : Math.floor(rnd() * 3),
       });
-    }
-
-    const flowers: Spot[] = [];
-    attempts = 0;
-    while (flowers.length < 160 && attempts++ < 320) {
-      const x = originX + rnd() * size;
-      const z = originZ + rnd() * size;
-      const h = this.heights.heightAt(x, z);
-      if (h < 1.2 || h > 30) continue;
-      if (this.heights.slopeAt(x, z) > 0.3) continue;
-      if (this.heights.moistureAt(x, z) < 0.42) continue;
-      if (detailNoise(x, z) < 0.52 && distToStream(x, z) > 26) continue;
-      flowers.push({ x, z, y: h - 0.02, yaw: rnd() * Math.PI * 2, s: 0.85 + rnd() * 0.5 });
+      // Small stones scattered around the base.
+      const ns = 1 + Math.floor(rnd() * 3);
+      for (let j = 0; j < ns; j++) {
+        const ang = rnd() * Math.PI * 2;
+        const rr = s * (0.95 + rnd() * 1.1);
+        const sx = x + Math.cos(ang) * rr;
+        const sz = z + Math.sin(ang) * rr;
+        const ss = 0.09 + rnd() * 0.3;
+        stones.push({ x: sx, z: sz, y: this.heights.heightAt(sx, sz) - ss * 0.3, yaw: rnd() * Math.PI * 2, s: ss });
+      }
     }
 
     const chunk: Chunk = {
@@ -406,11 +407,10 @@ export class ChunkManager {
       group,
       terrainGeo: geo,
       treeMeshes: [],
-      rockMesh: null,
-      flowerMesh: null,
+      rockMeshes: [],
       trees,
       rocks,
-      flowers,
+      stones,
       band,
       instances: 0,
     };
@@ -422,9 +422,10 @@ export class ChunkManager {
 
   private makeInstanced(
     geo: THREE.BufferGeometry,
-    mat: THREE.Material,
+    mat: THREE.Material | THREE.Material[],
     spots: { x: number; z: number; y: number; yaw: number; s: number }[],
     tintSeed: number,
+    castShadow = true,
   ): THREE.InstancedMesh | null {
     if (!spots.length) return null;
     const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
@@ -448,68 +449,76 @@ export class ChunkManager {
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
-    mesh.castShadow = true;
+    mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     return mesh;
   }
 
   private createRocks(chunk: Chunk) {
-    const mesh = this.makeInstanced(this.rockGeo, this.propMat, chunk.rocks, chunk.cx * 7 + chunk.cz);
-    if (mesh) {
-      chunk.rockMesh = mesh;
-      chunk.group.add(mesh);
+    chunk.rockMeshes = [];
+    const addVariant = (rb: RockBuild, spots: Spot[]) => {
+      if (!spots.length) return;
+      const body = this.makeInstanced(rb.body, this.rockMat, spots, chunk.cx * 7 + chunk.cz);
+      const moss = this.makeInstanced(rb.moss, this.mossMat, spots, chunk.cx * 7 + chunk.cz, false);
+      if (body) {
+        chunk.rockMeshes.push(body);
+        chunk.group.add(body);
+      }
+      if (moss) {
+        chunk.rockMeshes.push(moss);
+        chunk.group.add(moss);
+      }
+    };
+    this.nearRocks.forEach((rb, v) => addVariant(rb, chunk.rocks.filter((r) => r.v === v)));
+    addVariant(this.farRock, chunk.rocks.filter((r) => r.v === 3));
+    const stones = this.makeInstanced(this.stoneGeo, this.rockMat, chunk.stones, chunk.cx * 11 + chunk.cz);
+    if (stones) {
+      chunk.rockMeshes.push(stones);
+      chunk.group.add(stones);
     }
-    chunk.instances = chunk.treeMeshes.reduce((a, m) => a + m.count, 0) + (mesh ? mesh.count : 0) + (chunk.flowerMesh ? chunk.flowerMesh.count : 0);
+    chunk.instances =
+      chunk.treeMeshes.reduce((a, m) => a + m.count, 0) +
+      chunk.rockMeshes.reduce((a, m) => a + m.count, 0);
   }
 
-  /** (Re)builds tree + flower meshes for an LOD band. */
+  /** (Re)builds tree meshes for an LOD band (full <60 m, mid <150 m, far). */
   private applyBand(chunk: Chunk, band: Band) {
     for (const m of chunk.treeMeshes) {
       chunk.group.remove(m);
       m.dispose();
     }
     chunk.treeMeshes = [];
-    if (chunk.flowerMesh) {
-      chunk.group.remove(chunk.flowerMesh);
-      chunk.flowerMesh.dispose();
-      chunk.flowerMesh = null;
-    }
     chunk.band = band;
-    const geos = this.treeGeos[band];
-    const pineMesh = this.makeInstanced(geos.pine, this.propMat, chunk.trees.filter((t) => t.pine), chunk.cx * 3 + chunk.cz);
-    const leafMesh = this.makeInstanced(geos.leaf, this.propMat, chunk.trees.filter((t) => !t.pine), chunk.cx * 5 + chunk.cz);
-    for (const m of [pineMesh, leafMesh]) {
-      if (m) {
-        chunk.treeMeshes.push(m);
-        chunk.group.add(m);
-      }
-    }
-    if (band === 0 && chunk.flowers.length) {
-      const fm = this.makeInstanced(this.flowerGeo, this.flowerMat, chunk.flowers, 11);
-      if (fm) {
-        // Colour patches deterministically per flower.
-        const col = new THREE.Color();
-        chunk.flowers.forEach((_, i) => {
-          fm.setColorAt(i, col.copy(FLOWER_PALETTE[(i * 7 + chunk.cx + chunk.cz + 50) % FLOWER_PALETTE.length]));
-        });
-        if (fm.instanceColor) fm.instanceColor.needsUpdate = true;
-        fm.castShadow = false;
-        chunk.flowerMesh = fm;
-        chunk.group.add(fm);
+    const lod: TreeLod = band === 0 ? 'full' : band === 1 ? 'mid' : 'far';
+    const kinds: TreeKind[] = ['pine', 'blossom', 'weep'];
+    for (const kind of kinds) {
+      for (let v = 0; v < 3; v++) {
+        const spots = chunk.trees.filter((t) => t.kind === kind && t.v === v);
+        if (!spots.length) continue;
+        const build = this.treeSets[kind][lod][v];
+        const mesh = this.makeInstanced(
+          build.geometry,
+          build.materials,
+          spots,
+          chunk.cx * 3 + chunk.cz + v * 17,
+        );
+        if (mesh) {
+          mesh.customDepthMaterial = treeDepthMaterial(build);
+          chunk.treeMeshes.push(mesh);
+          chunk.group.add(mesh);
+        }
       }
     }
     chunk.instances =
       chunk.treeMeshes.reduce((a, m) => a + m.count, 0) +
-      (chunk.rockMesh ? chunk.rockMesh.count : 0) +
-      (chunk.flowerMesh ? chunk.flowerMesh.count : 0);
+      chunk.rockMeshes.reduce((a, m) => a + m.count, 0);
   }
 
   private disposeChunk(key: string, chunk: Chunk) {
     this.root.remove(chunk.group);
     chunk.terrainGeo.dispose();
     for (const m of chunk.treeMeshes) m.dispose();
-    chunk.rockMesh?.dispose();
-    chunk.flowerMesh?.dispose();
+    for (const m of chunk.rockMeshes) m.dispose();
     this.chunks.delete(key);
   }
 

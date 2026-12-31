@@ -2,160 +2,436 @@ import * as THREE from 'three';
 import { CONFIG, clamp } from '../config';
 import type { Heightfield } from './heightfield';
 import { distToPath } from './path';
-import { detailNoise, distToStream } from './heightfield';
-import { applyHeightFog } from './heightfog';
 import { mulberry32, type CircleObstacle } from './props';
 
 /*
- * Real grass (replaces the old cone tufts):
- *   - each tuft is 7 curved blades (built geometry, segmented with a bend
- *     curve + per-blade random tilt), heights 0.3–0.9 units against the
- *     1.8-unit player
- *   - vertex colours run dark base → lighter tips (no dark tips); per-instance
- *     tint comes from ground moisture (straw on dry ground, green on wet)
- *   - wind sway in the vertex shader uses a layered sine "noise" phased per
- *     instance, plus blades bend aside as the player brushes through them
- *   - density: full inside CONFIG.grass.denseRadius (60), thinning to none
- *     at radius (80); the pool re-scatters around the player as they travel
- *   - bare patches: near the dirt path, inside hut/rocks footprints, on
- *     steep slopes, in water and on high scree
- * Plus a static scatter of small flower patches (one extra draw call).
+ * Tall wild grass + wildflowers (procedural, original geometry).
+ *
+ * Tufts: CONFIG.grass.bladesPerTuft curved, tapered, 3-segment blades,
+ * 0.55–1.15 m tall — olive bases warming to straw-yellow tips, the odd pale
+ * patch. ~7200 instanced tufts are pooled around the player (one draw call):
+ * density is full inside 25 m and thins to zero at 62 m via a shader fade;
+ * when the player travels, only tufts beyond 48 m recycle into the fade ring,
+ * so the ground underfoot never pops. Wind is a vertex-shader gust wave that
+ * travels across the field plus a fast local flutter, and blades within
+ * ~1.5 m bend away from the player as they brush through.
+ *
+ * Wildflowers: instanced sprigs (3 thin stems, 5-petal white heads) at about
+ * 1 per CONFIG.veg.wildflowerEvery tufts, same wind/fade treatment, one more
+ * draw call.
+ *
+ * Placement avoids the dirt path, water, steep slopes and obstacle circles
+ * (huts/rocks). Per-instance tint follows ground moisture (straw on dry
+ * ground, richer green on wet).
  */
 
-const BLADE_RINGS = 3; // height segments per blade
+const BLADES = () => Math.round(CONFIG.grass.bladesPerTuft);
+const HEIGHT_MIN = () => CONFIG.veg.grassHeightMin;
+const HEIGHT_MAX = () => CONFIG.veg.grassHeightMax;
 
-/** One curved blade: segmented strip from base to a bent tip. Appends into arrays. */
-function pushBlade(
-  positions: number[],
-  colors: number[],
-  normals: number[],
-  yaw: number,
-  tilt: number,
-  height: number,
-  width: number,
-  baseCol: THREE.Color,
-  tipCol: THREE.Color,
-  rnd: () => number,
-) {
-  const dirX = Math.sin(yaw);
-  const dirZ = Math.cos(yaw);
-  const perpX = dirZ;
-  const perpZ = -dirX;
-  const lean = tilt + rnd() * 0.22; // per-blade random tilt
+/* ---------------- tuft geometry ---------------- */
+
+export function tuftGeometry(): THREE.BufferGeometry {
+  const rnd = mulberry32(20240);
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const baseOlive = new THREE.Color('#5f7038');
+  const midTone = new THREE.Color('#97a055');
+  const tipStraw = new THREE.Color('#d3c078');
+  const pale = new THREE.Color('#e8e2bc');
   const tmp = new THREE.Color();
-  let cx = dirX * 0.02;
-  let cz = dirZ * 0.02;
-  let cy = 0;
-  let ang = lean * 0.3; // bend angle starts near-vertical, accumulates to the tip
-  const stepLen = height / BLADE_RINGS;
-  const rings: [number, number, number, number][] = []; // x,y,z,t
-  rings.push([cx, cy, cz, 0]);
-  for (let r = 1; r <= BLADE_RINGS; r++) {
-    ang += (lean / BLADE_RINGS) * 2.0; // total tip bend = lean * 2.0 rad (soft flop, not a spike)
-    cx += dirX * Math.sin(ang) * stepLen;
-    cz += dirZ * Math.sin(ang) * stepLen;
-    cy += Math.cos(ang) * stepLen;
-    rings.push([cx, cy, cz, r / BLADE_RINGS]);
-  }
-  // Width tapers to a point at the tip.
-  const halfW = (r: number) => width * 0.5 * (1 - Math.pow(r / BLADE_RINGS, 2.1)) + (r === BLADE_RINGS ? 0.001 : 0);
-  const pt = (ring: [number, number, number, number], side: number): [number, number, number] => {
-    const w = halfW(Math.round(ring[3] * BLADE_RINGS)) * side;
-    return [ring[0] + perpX * w, ring[1], ring[2] + perpZ * w];
+
+  const push = (p: THREE.Vector3, n: THREE.Vector3, c: THREE.Color) => {
+    positions.push(p.x, p.y, p.z);
+    normals.push(n.x, n.y, n.z);
+    colors.push(c.r, c.g, c.b);
   };
-  for (let r = 0; r < BLADE_RINGS; r++) {
-    const a = pt(rings[r], -1);
-    const b = pt(rings[r], 1);
-    const c = pt(rings[r + 1], 1);
-    const d = pt(rings[r + 1], -1);
-    const quad = [a, b, c, a, c, d];
-    const quadT = [rings[r][3], rings[r][3], rings[r + 1][3], rings[r][3], rings[r + 1][3], rings[r + 1][3]];
-    for (let k = 0; k < 6; k++) {
-      positions.push(quad[k][0], quad[k][1], quad[k][2]);
-      tmp.copy(baseCol).lerp(tipCol, quadT[k]);
-      colors.push(tmp.r, tmp.g, tmp.b);
-      normals.push(0, 1, 0); // ground-style up normals: no black backfaces
+
+  for (let b = 0; b < BLADES(); b++) {
+    const a0 = rnd() * Math.PI * 2;
+    const r0 = rnd() * 0.17;
+    const bx = Math.cos(a0) * r0;
+    const bz = Math.sin(a0) * r0;
+    const la = rnd() * Math.PI * 2;
+    const lean = 0.22 + rnd() * 0.3; // horizontal tip travel (fraction of height)
+    const lx = Math.cos(la);
+    const lz = Math.sin(la);
+    const px = -lz;
+    const pz = lx;
+    const L = HEIGHT_MIN() + rnd() * (HEIGHT_MAX() - HEIGHT_MIN());
+    const w0 = 0.034 + rnd() * 0.012; // half-width at the base
+    const jitter = 0.86 + rnd() * 0.28;
+    const isPale = rnd() < 0.16;
+    const nrm = new THREE.Vector3(lx * 0.38, 1, lz * 0.38).normalize();
+
+    const pt = (t: number) => {
+      const bend = t * t;
+      const centre = new THREE.Vector3(
+        bx + lx * lean * L * bend * 0.72,
+        L * (t - 0.16 * t * t * t),
+        bz + lz * lean * L * bend * 0.72,
+      );
+      const w = Math.max(0.002, w0 * (1 - t * 0.88));
+      return {
+        left: centre.clone().addScaledVector(new THREE.Vector3(px, 0, pz), -w),
+        right: centre.clone().addScaledVector(new THREE.Vector3(px, 0, pz), w),
+      };
+    };
+    const colAt = (t: number) => {
+      if (t < 0.5) tmp.copy(baseOlive).lerp(midTone, t * 2);
+      else tmp.copy(midTone).lerp(tipStraw, (t - 0.5) * 2);
+      if (isPale) tmp.lerp(pale, 0.45);
+      const jt = jitter * (0.94 + rnd() * 0.12);
+      return new THREE.Color(tmp.r * jt, tmp.g * jt, tmp.b * jt);
+    };
+
+    const rings: { left: THREE.Vector3; right: THREE.Vector3; col: THREE.Color }[] = [];
+    for (let sIdx = 0; sIdx <= 3; sIdx++) {
+      const t = sIdx / 3;
+      const { left, right } = pt(t);
+      rings.push({ left, right, col: colAt(t) });
+    }
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const A = rings[sIdx];
+      const B = rings[sIdx + 1];
+      push(A.left, nrm, A.col);
+      push(A.right, nrm, A.col);
+      push(B.right, nrm, B.col);
+      push(A.left, nrm, A.col);
+      push(B.right, nrm, B.col);
+      push(B.left, nrm, B.col);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/* ---------------- wildflower sprig geometry ---------------- */
+
+export function flowerSprigGeometry(): THREE.BufferGeometry {
+  const rnd = mulberry32(7311);
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  const stemDark = new THREE.Color('#4e6830');
+  const stemLight = new THREE.Color('#75904a');
+  const petalA = new THREE.Color('#ffffff');
+  const petalB = new THREE.Color('#fdf3e3');
+  const centreCol = new THREE.Color('#f0c94e');
+  const tmp = new THREE.Color();
+
+  const push = (p: THREE.Vector3, c: THREE.Color, n: THREE.Vector3 = up) => {
+    positions.push(p.x, p.y, p.z);
+    normals.push(n.x, n.y, n.z);
+    colors.push(c.r, c.g, c.b);
+  };
+  const tri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, col: THREE.Color) => {
+    push(a, col);
+    push(b, col);
+    push(c, col);
+  };
+  const quad = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, col: THREE.Color) => {
+    tri(a, b, c, col);
+    tri(a, c, d, col);
+  };
+
+  for (let sIdx = 0; sIdx < 3; sIdx++) {
+    const a0 = rnd() * Math.PI * 2;
+    const r0 = rnd() * 0.13;
+    const bx = Math.cos(a0) * r0;
+    const bz = Math.sin(a0) * r0;
+    const la = rnd() * Math.PI * 2;
+    const lean = 0.08 + rnd() * 0.16;
+    const lx = Math.cos(la);
+    const lz = Math.sin(la);
+    const H = 0.48 + rnd() * 0.32;
+    const tip = new THREE.Vector3(bx + lx * lean, H, bz + lz * lean);
+    const mid = new THREE.Vector3(bx + lx * lean * 0.3, H * 0.55, bz + lz * lean * 0.3);
+    const side = new THREE.Vector3(-lz, 0, lx);
+    // Stem: two tapering strips.
+    const wB = 0.011;
+    const wM = 0.008;
+    const wT = 0.004;
+    const bL = new THREE.Vector3(bx, 0, bz).addScaledVector(side, -wB);
+    const bR = new THREE.Vector3(bx, 0, bz).addScaledVector(side, wB);
+    const mL = mid.clone().addScaledVector(side, -wM);
+    const mR = mid.clone().addScaledVector(side, wM);
+    const tL = tip.clone().addScaledVector(side, -wT);
+    const tR = tip.clone().addScaledVector(side, wT);
+    quad(bL, bR, mR, mL, stemDark);
+    quad(mL, mR, tR, tL, stemLight);
+    // One leaf halfway up.
+    const leafDir = side.clone().multiplyScalar(rnd() < 0.5 ? -1 : 1);
+    const leafBase = mid.clone();
+    const leafTip = mid.clone().addScaledVector(leafDir, 0.1).add(new THREE.Vector3(0, 0.045, 0));
+    const leafSide = new THREE.Vector3(lx, 0, lz);
+    quad(
+      leafBase.clone().addScaledVector(leafSide, -0.016),
+      leafBase.clone().addScaledVector(leafSide, 0.016),
+      leafTip.clone().addScaledVector(leafSide, 0.005),
+      leafTip.clone().addScaledVector(leafSide, -0.005),
+      stemLight,
+    );
+
+    // Flower head: 5 diamond petals in a tilted plane + a yellow centre.
+    const tiltDir = new THREE.Vector3(lx, 0.55, lz).normalize();
+    const uAxis = new THREE.Vector3(1, 0, 0);
+    if (Math.abs(tiltDir.dot(uAxis)) > 0.9) uAxis.set(0, 0, 1);
+    const e1 = new THREE.Vector3().crossVectors(tiltDir, uAxis).normalize();
+    const e2 = new THREE.Vector3().crossVectors(tiltDir, e1).normalize();
+    const centre = tip.clone().addScaledVector(tiltDir, 0.015);
+    const petalLen = 0.052 + rnd() * 0.02;
+    const petalWid = 0.027 + rnd() * 0.008;
+    const rot0 = rnd() * Math.PI * 2;
+    for (let pIdx = 0; pIdx < 5; pIdx++) {
+      const ang = rot0 + (pIdx / 5) * Math.PI * 2;
+      const dir = e1.clone().multiplyScalar(Math.cos(ang)).addScaledVector(e2, Math.sin(ang));
+      const perp = e1.clone().multiplyScalar(-Math.sin(ang)).addScaledVector(e2, Math.cos(ang));
+      const tipP = centre.clone().addScaledVector(dir, petalLen);
+      const lP = centre.clone().addScaledVector(dir, petalLen * 0.45).addScaledVector(perp, -petalWid);
+      const rP = centre.clone().addScaledVector(dir, petalLen * 0.45).addScaledVector(perp, petalWid);
+      tmp.copy(petalA).lerp(petalB, rnd() * 0.6);
+      tri(centre, lP, tipP, tmp);
+      tri(centre, tipP, rP, tmp);
+    }
+    // Centre disc (small fan).
+    const cR = 0.016;
+    const cTop = centre.clone().addScaledVector(tiltDir, 0.008);
+    for (let pIdx = 0; pIdx < 5; pIdx++) {
+      const a1 = rot0 + (pIdx / 5) * Math.PI * 2;
+      const a2 = rot0 + ((pIdx + 1) / 5) * Math.PI * 2;
+      const p1 = cTop.clone()
+        .addScaledVector(e1, Math.cos(a1) * cR)
+        .addScaledVector(e2, Math.sin(a1) * cR);
+      const p2 = cTop.clone()
+        .addScaledVector(e1, Math.cos(a2) * cR)
+        .addScaledVector(e2, Math.sin(a2) * cR);
+      tri(cTop, p1, p2, centreCol);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Back-compat alias (older chunks code imported this name). */
+export const flowerGeometry = flowerSprigGeometry;
+
+/* ---------------- shared wind/ditherfade shader patch ---------------- */
+
+const windUniforms = {
+  uTime: { value: 0 },
+  uPlayerXZ: { value: new THREE.Vector2(1e6, 1e6) },
+  uFadeNear: { value: CONFIG.grass.denseRadius },
+  uFadeFar: { value: CONFIG.grass.radius },
+};
+
+function patchWind(mat: THREE.MeshStandardMaterial) {
+  mat.customProgramCacheKey = () => 'windtuft1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = windUniforms.uTime;
+    shader.uniforms.uPlayerXZ = windUniforms.uPlayerXZ;
+    shader.uniforms.uFadeNear = windUniforms.uFadeNear;
+    shader.uniforms.uFadeFar = windUniforms.uFadeFar;
+    shader.vertexShader = (
+      'uniform float uTime;\nuniform vec2 uPlayerXZ;\nuniform float uFadeNear;\nuniform float uFadeFar;\nvarying float vGrassFade;\n' +
+      shader.vertexShader
+    ).replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      {
+        vec3 iPos = vec3(0.0);
+        float iScale = 1.0;
+        #ifdef USE_INSTANCING
+          iPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+          iScale = length(vec3(instanceMatrix[0][0], instanceMatrix[0][1], instanceMatrix[0][2]));
+        #endif
+        float hgt = clamp(position.y / 1.05, 0.0, 1.0);
+        float bendW = hgt * hgt;
+        float gustPh = uTime * 1.25 + iPos.x * 0.21 + iPos.z * 0.16;
+        float gust = sin(gustPh) * 0.65 + sin(uTime * 2.9 + iPos.x * 0.83 + iPos.z * 0.61) * 0.35;
+        float amp = (0.05 + 0.085 * max(gust, 0.0)) * iScale;
+        transformed.x += sin(gustPh) * amp * bendW;
+        transformed.z += cos(uTime * 1.02 + iPos.x * 0.12 + iPos.z * 0.19) * amp * 0.72 * bendW;
+        transformed.x += sin(uTime * 6.3 + position.y * 13.0 + iPos.x * 6.1 + iPos.z * 4.7) * 0.014 * bendW;
+        vec2 away = iPos.xz - uPlayerXZ;
+        float pdist = length(away);
+        float pStr = smoothstep(${(CONFIG.grass.playerBendRadius).toFixed(2)}, 0.15, pdist) * ${(CONFIG.grass.playerBendStrength).toFixed(2)} * bendW * iScale;
+        if (pStr > 0.001) {
+          vec2 dirW = pdist > 1e-3 ? away / pdist : vec2(1.0, 0.0);
+          #ifdef USE_INSTANCING
+            vec2 dirL = vec2(dot(dirW, vec2(instanceMatrix[0][0], instanceMatrix[0][2])),
+                             dot(dirW, vec2(instanceMatrix[1][0], instanceMatrix[1][2])));
+          #else
+            vec2 dirL = dirW;
+          #endif
+          transformed.xz += dirL * pStr;
+        }
+        vec4 gwp = vec4(position, 1.0);
+        #ifdef USE_INSTANCING
+          gwp = instanceMatrix * gwp;
+        #endif
+        gwp = modelMatrix * gwp;
+        vGrassFade = 1.0 - smoothstep(uFadeNear, uFadeFar, distance(cameraPosition, gwp.xyz));
+      }`,
+    );
+    shader.fragmentShader = ('varying float vGrassFade;\n' + shader.fragmentShader).replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      {
+        float hash = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
+        if (hash > vGrassFade) discard;
+      }`,
+    );
+  };
+}
+
+function windMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    side: THREE.DoubleSide,
+    roughness: 1,
+    metalness: 0,
+    envMapIntensity: 0.3,
+  });
+  patchWind(mat);
+  return mat;
+}
+
+/* ---------------- pooled placement ---------------- */
+
+interface Placed {
+  x: number;
+  z: number;
+  y: number;
+  yaw: number;
+  s: number;
+}
+
+function placeOk(heights: Heightfield, obstacles: CircleObstacle[], x: number, z: number): boolean {
+  const y = heights.heightAt(x, z);
+  if (y < CONFIG.world.waterLevel + 0.12 || y > 62) return false;
+  if (heights.slopeAt(x, z) > 0.5) return false;
+  if (distToPath(x, z) < CONFIG.grass.barePathDistance) return false;
+  for (const o of obstacles) {
+    const dx = x - o.x;
+    const dz = z - o.z;
+    const rr = o.r + 0.35;
+    if (dx * dx + dz * dz < rr * rr) return false;
+  }
+  return true;
+}
+
+class Pool {
+  readonly mesh: THREE.InstancedMesh;
+  private placed: Placed[] = [];
+  private centerX: number = CONFIG.spawn.x;
+  private centerZ: number = CONFIG.spawn.z;
+
+  constructor(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    private count: number,
+    private heights: Heightfield,
+    private obstacles: CircleObstacle[],
+    scene: THREE.Scene | null,
+    private tint: (p: Placed, i: number) => THREE.Color,
+    seed: number,
+  ) {
+    this.mesh = new THREE.InstancedMesh(geo, mat, count);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.frustumCulled = false;
+    this.mesh.castShadow = false;
+    this.mesh.receiveShadow = true;
+    const rnd = mulberry32(seed);
+    const R = CONFIG.grass.radius - 4;
+    for (let i = 0; i < count; i++) {
+      this.placed.push(this.sample(this.centerX, this.centerZ, 0, R, rnd));
+    }
+    this.writeAll();
+    if (scene) scene.add(this.mesh);
+  }
+
+  private sample(cx: number, cz: number, rMin: number, rMax: number, rnd: () => number): Placed {
+    const R2 = rMax * rMax;
+    for (let tries = 0; tries < 14; tries++) {
+      const a = rnd() * Math.PI * 2;
+      const r = Math.sqrt(rMin * rMin + rnd() * (R2 - rMin * rMin));
+      const x = cx + Math.cos(a) * r;
+      const z = cz + Math.sin(a) * r;
+      if (placeOk(this.heights, this.obstacles, x, z)) {
+        return { x, z, y: this.heights.heightAt(x, z) - 0.04, yaw: rnd() * Math.PI * 2, s: 0.78 + rnd() * 0.5 };
+      }
+    }
+    // Fallback: accept the last sampled spot (keeps the pool dense in tight spots).
+    const a = rnd() * Math.PI * 2;
+    const r = rMin + rnd() * (rMax - rMin);
+    const x = cx + Math.cos(a) * r;
+    const z = cz + Math.sin(a) * r;
+    return { x, z, y: this.heights.heightAt(x, z) - 0.04, yaw: rnd() * Math.PI * 2, s: 0.78 + rnd() * 0.5 };
+  }
+
+  private writeOne(i: number) {
+    const p = this.placed[i];
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(p.x, p.y, p.z),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, p.yaw, 0)),
+      new THREE.Vector3(p.s, p.s, p.s),
+    );
+    this.mesh.setMatrixAt(i, m);
+    this.mesh.setColorAt(i, this.tint(p, i));
+  }
+
+  private writeAll() {
+    for (let i = 0; i < this.count; i++) this.writeOne(i);
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
+
+  /** Keeps tufts stable underfoot; recycles only the far fade ring. */
+  update(focusX: number, focusZ: number, rnd: () => number) {
+    const dx = focusX - this.centerX;
+    const dz = focusZ - this.centerZ;
+    if (dx * dx + dz * dz <= CONFIG.grass.resscatterDistance * CONFIG.grass.resscatterDistance) return;
+    this.centerX = focusX;
+    this.centerZ = focusZ;
+    const far2 = 48 * 48;
+    const R = CONFIG.grass.radius - 4;
+    let dirty = false;
+    for (let i = 0; i < this.count; i++) {
+      const p = this.placed[i];
+      const px = p.x - focusX;
+      const pz = p.z - focusZ;
+      if (px * px + pz * pz > far2) {
+        this.placed[i] = this.sample(focusX, focusZ, 34, R, rnd);
+        this.writeOne(i);
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      this.mesh.instanceMatrix.needsUpdate = true;
+      if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
     }
   }
 }
 
-/** Tuft geometry: blades fanning from a centre point (CONFIG.grass.bladesPerTuft). */
-export function tuftGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const normals: number[] = [];
-  const rnd = mulberry32(4242);
-  const bases = [new THREE.Color('#6d8145'), new THREE.Color('#778c4c'), new THREE.Color('#647a40')];
-  const tips = [new THREE.Color('#bfd59a'), new THREE.Color('#cfdfa8'), new THREE.Color('#b2c98a')];
-  const bladeCount = CONFIG.grass.bladesPerTuft;
-  for (let i = 0; i < bladeCount; i++) {
-    const yaw = (i / bladeCount) * Math.PI * 2 + rnd() * 0.7;
-    const h = 0.32 + rnd() * 0.44; // 0.32..0.76 — inside the 0.3..0.9 rule, biased low & soft
-    const tilt = 0.24 + rnd() * 0.38; // strong arch: wide blades curve over like real meadow grass
-    // Wide blades (0.13–0.18 m) with a gradual taper and deep tip flop:
-    // tufts read as soft leafy clumps, not needles — user screenshot fix.
-    pushBlade(positions, colors, normals, yaw, tilt, h, 0.13 + rnd() * 0.05, bases[i % 3], tips[i % 3], rnd);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  return geo;
-}
-
-/** Wind + player-brush bend + height fog, shared shape for grass and flowers. */
-export function patchGrassShader(mat: THREE.MeshStandardMaterial, bendScale: number) {
-  // bendScale changes uniform values, so grass/flowers must not share a cached program.
-  mat.customProgramCacheKey = () => 'windgrass' + bendScale;
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uWindTime = { value: 0 };
-    shader.uniforms.uWindStrength = { value: CONFIG.grass.windStrength * bendScale };
-    shader.uniforms.uPlayerXZ = { value: new THREE.Vector2(0, 9999) };
-    shader.uniforms.uPlayerBendR = { value: CONFIG.grass.playerBendRadius };
-    shader.uniforms.uPlayerBendS = { value: CONFIG.grass.playerBendStrength * bendScale };
-    mat.userData.shader = shader;
-    applyHeightFog(shader as never);
-
-    shader.vertexShader = (
-      'uniform float uWindTime;\nuniform float uWindStrength;\nuniform vec2 uPlayerXZ;\nuniform float uPlayerBendR;\nuniform float uPlayerBendS;\n' +
-      shader.vertexShader
-    )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        {
-          vec4 gInst = vec4( 0.0 );
-          vec3 iRight = vec3( 1.0, 0.0, 0.0 );
-          vec3 iFwd = vec3( 0.0, 0.0, 1.0 );
-          #ifdef USE_INSTANCING
-            gInst = instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 );
-            iRight = normalize( vec3( instanceMatrix[ 0 ][ 0 ], instanceMatrix[ 0 ][ 1 ], instanceMatrix[ 0 ][ 2 ] ) );
-            iFwd = normalize( vec3( instanceMatrix[ 2 ][ 0 ], instanceMatrix[ 2 ][ 1 ], instanceMatrix[ 2 ][ 2 ] ) );
-          #endif
-          float bendW = pow( clamp( position.y / 0.86, 0.0, 1.0 ), 2.0 );
-          // Layered-sine noise, phased per instance in world XZ → organic gusts.
-          float ph = uWindTime + gInst.x * 0.32 + gInst.z * 0.21;
-          float gust = sin( ph ) * 0.55 + sin( ph * 1.7 + 1.3 ) * 0.3 + sin( ph * 3.1 + 4.0 ) * 0.18;
-          transformed.x += gust * uWindStrength * bendW;
-          transformed.z += cos( ph * 0.83 + sin( ph * 0.37 ) ) * uWindStrength * 0.6 * bendW;
-          // Player brushing through: blades lean away from the actor.
-          vec2 toBlade = gInst.xz - uPlayerXZ;
-          float pd2 = length( toBlade );
-          float pf = ( 1.0 - smoothstep( uPlayerBendR * 0.25, uPlayerBendR, pd2 ) ) * bendW * uPlayerBendS;
-          if ( pf > 0.001 ) {
-            vec2 dirW = toBlade / max( pd2, 0.001 );
-            transformed.x += ( dirW.x * iRight.x + dirW.y * iRight.z ) * pf;
-            transformed.z += ( dirW.x * iFwd.x + dirW.y * iFwd.z ) * pf;
-          }
-        }`,
-      );
-  };
-}
-
-export type GrassShader = { uniforms?: Record<string, { value: unknown }> };
+/* ---------------- public builders ---------------- */
 
 export interface GrassField {
   update(dt: number, focus: THREE.Vector3): void;
+  mesh: THREE.InstancedMesh;
+  tuftCount: number;
 }
 
 export function buildGrass(
@@ -164,224 +440,69 @@ export function buildGrass(
   scene: THREE.Scene,
 ): GrassField {
   const cfg = CONFIG.grass;
-  const rnd = mulberry32(CONFIG.world.seed * 97 + 13);
-
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    side: THREE.DoubleSide,
-    roughness: 0.92,
-    metalness: 0,
-    envMapIntensity: 0.35,
-  });
-  patchGrassShader(mat, 1);
-
-  const mesh = new THREE.InstancedMesh(tuftGeometry(), mat, cfg.count);
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  mesh.receiveShadow = true;
-  mesh.castShadow = false;
-  mesh.frustumCulled = false;
-  scene.add(mesh);
-
-  const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const e = new THREE.Euler();
   const col = new THREE.Color();
-  const dryTint = new THREE.Color('#f7ead0'); // near-white multipliers: hue shift, never a darkening wash
-  const lushTint = new THREE.Color('#f2f7dc');
-  const center: { x: number; z: number } = { x: CONFIG.spawn.x, z: CONFIG.spawn.z };
-  let windTime = 0;
-
-  const blocked = (x: number, z: number) => {
-    for (const o of obstacles) {
-      const dx = x - o.x;
-      const dz = z - o.z;
-      if (dx * dx + dz * dz < (o.r + 0.7) * (o.r + 0.7)) return true;
-    }
-    return false;
-  };
-
-  const scatter = () => {
-    for (let i = 0; i < cfg.count; i++) {
-      let placed = false;
-      for (let tries = 0; tries < 10 && !placed; tries++) {
-        // Dense near the player, thinning 60→80, none beyond 80.
-        const r = cfg.radius * Math.pow(rnd(), 1.35);
-        const acceptP = r <= cfg.denseRadius ? 1 : clamp(1 - (r - cfg.denseRadius) / Math.max(1, cfg.radius - cfg.denseRadius), 0, 1);
-        if (rnd() > acceptP) continue;
-        const a = rnd() * Math.PI * 2;
-        const x = center.x + Math.cos(a) * r;
-        const z = center.z + Math.sin(a) * r;
-        if (Math.abs(x) > CONFIG.world.bound || Math.abs(z) > CONFIG.world.bound) continue;
-        const h = heights.heightAt(x, z);
-        if (h < 1.0 || h > 58) continue; // water / scree above the meadow slopes
-        if (heights.slopeAt(x, z) > 0.32) continue; // steep = bare rock
-        const moist = heights.moistureAt(x, z);
-        if (moist < 0.18) continue; // arid ground stays sparse
-        if (distToPath(x, z) < cfg.barePathDistance) continue; // worn path is bare
-        if (blocked(x, z)) continue; // huts / boulders
-        const s = 0.85 + rnd() * 0.35; // keep world height inside 0.3..0.9
-        e.set(0, rnd() * Math.PI * 2, 0);
-        q.setFromEuler(e);
-        m.compose(new THREE.Vector3(x, h - 0.03, z), q, new THREE.Vector3(s, s * (0.9 + rnd() * 0.25), s));
-        mesh.setMatrixAt(i, m);
-        // Dry ground → straw tint; wet ground → lush green. Both multiply the
-        // baked base→tip gradient (which stays readable in all tints).
-        col.copy(dryTint).lerp(lushTint, clamp((moist - 0.25) * 1.8, 0, 1));
-        col.offsetHSL((rnd() - 0.5) * 0.02, 0, (rnd() - 0.5) * 0.04);
-        mesh.setColorAt(i, col);
-        placed = true;
-      }
-      if (!placed) {
-        m.makeScale(0, 0, 0);
-        mesh.setMatrixAt(i, m);
-      }
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  };
-
-  scatter();
-
+  const dryTint = new THREE.Color(1.08, 1.02, 0.86);
+  const wetTint = new THREE.Color(0.8, 1.0, 0.72);
+  const rnd = mulberry32(CONFIG.world.seed * 97 + 13);
+  const pool = new Pool(
+    tuftGeometry(),
+    windMaterial(),
+    cfg.count,
+    heights,
+    obstacles,
+    scene,
+    (p) => {
+      const moist = clamp(heights.moistureAt(p.x, p.z) * 1.6 - 0.2, 0, 1);
+      col.copy(dryTint).lerp(wetTint, moist);
+      const j = 0.85 + rnd() * 0.3;
+      col.multiplyScalar(j);
+      return col.clone();
+    },
+    CONFIG.world.seed * 97 + 13,
+  );
+  const moveRnd = mulberry32(777);
   return {
+    mesh: pool.mesh,
+    tuftCount: cfg.count,
     update(dt: number, focus: THREE.Vector3) {
-      windTime += dt * cfg.windSpeed;
-      const shader = mat.userData.shader as GrassShader | undefined;
-      if (shader?.uniforms) {
-        (shader.uniforms.uWindTime as { value: number }).value = windTime;
-        (shader.uniforms.uPlayerXZ as { value: THREE.Vector2 }).value.set(focus.x, focus.z);
-      }
-
-      const dx = focus.x - center.x;
-      const dz = focus.z - center.z;
-      if (dx * dx + dz * dz > cfg.resscatterDistance * cfg.resscatterDistance) {
-        center.x = Math.round(focus.x / 8) * 8;
-        center.z = Math.round(focus.z / 8) * 8;
-        scatter();
-      }
+      windUniforms.uTime.value += dt * cfg.windSpeed;
+      windUniforms.uPlayerXZ.value.set(focus.x, focus.z);
+      pool.update(focus.x, focus.z, moveRnd);
     },
   };
 }
 
-/** Small flower: short stem blades + a 5-petal head (white; instance colour tints it). */
-export function flowerGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const normals: number[] = [];
-  const rnd = mulberry32(777);
-  const base = new THREE.Color('#4a5f30');
-  const mid = new THREE.Color('#6d8a44');
-  const tmp = new THREE.Color();
-  // Two short leaves.
-  for (const yaw of [0.4, 2.6]) {
-    pushBlade(positions, colors, normals, yaw, 0.55, 0.2, 0.05, base, mid, rnd);
-  }
-  // Stem.
-  pushBlade(positions, colors, normals, 1.4, 0.05, 0.3, 0.035, base, mid, rnd);
-  // Petals: 5 small triangles fanned flat at the stem top (~0.3 high).
-  const petal = new THREE.Color('#ffffff');
-  for (let k = 0; k < 5; k++) {
-    const a = (k / 5) * Math.PI * 2;
-    const tipX = Math.cos(a) * 0.11;
-    const tipZ = Math.sin(a) * 0.11;
-    const lx = Math.cos(a + Math.PI / 2) * 0.045;
-    const lz = Math.sin(a + Math.PI / 2) * 0.045;
-    const verts: [number, number, number][] = [
-      [lx, 0.3, lz],
-      [-lx, 0.3, -lz],
-      [tipX, 0.34, tipZ],
-    ];
-    for (const v of verts) {
-      positions.push(v[0], v[1], v[2]);
-      tmp.copy(petal);
-      colors.push(tmp.r, tmp.g, tmp.b);
-      normals.push(0, 1, 0);
-    }
-  }
-  // Centre dot.
-  const centre = new THREE.IcosahedronGeometry(0.035, 0).translate(0, 0.325, 0);
-  const cpos = centre.attributes.position;
-  const ccol = new THREE.Color('#ffdf8a');
-  for (let i = 0; i < cpos.count; i++) {
-    positions.push(cpos.getX(i), cpos.getY(i), cpos.getZ(i));
-    colors.push(ccol.r, ccol.g, ccol.b);
-    normals.push(0, 1, 0);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  return geo;
-}
-
 export interface FlowerField {
   update(dt: number, focus: THREE.Vector3): void;
+  mesh: THREE.InstancedMesh;
+  flowerCount: number;
 }
 
-/** Static flower patches on grassland (clumped, near-path biased). */
 export function buildFlowers(heights: Heightfield, scene: THREE.Scene): FlowerField {
-  const rnd = mulberry32(CONFIG.world.seed * 57 + 3);
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    side: THREE.DoubleSide,
-    roughness: 0.9,
-    metalness: 0,
-  });
-  patchGrassShader(mat, 0.55); // gentler sway
-
-  interface Spot { x: number; z: number; h: number; yaw: number; s: number }
-  const spots: Spot[] = [];
-  const palette = ['#6b9aff', '#ff9a3d', '#ffffff', '#ff5a4a', '#ff9ecf', '#ffd75e'].map((c) => new THREE.Color(c));
-  const half = CONFIG.world.size / 2 - 120;
-
-  let clumps = 0;
-  let guard = 0;
-  while (clumps < CONFIG.flowers.clumps && guard++ < CONFIG.flowers.clumps * 200) {
-    const x = (rnd() * 2 - 1) * half;
-    const z = (rnd() * 2 - 1) * half;
-    const h = heights.heightAt(x, z);
-    if (h < 1.2 || h > 30) continue;
-    if (heights.slopeAt(x, z) > 0.3) continue;
-    if (heights.moistureAt(x, z) < 0.42) continue;
-    if (distToPath(x, z) < 3) continue; // not on the path
-    // Clustered by the detail-noise field (patchy meadow blooms, not even spread),
-    // with a preference for the stream banks.
-    if (detailNoise(x, z) < 0.52 && distToStream(x, z) > 26) continue;
-    clumps++;
-    const n = Math.round(CONFIG.flowers.perClump * (0.6 + rnd() * 0.8));
-    for (let k = 0; k < n; k++) {
-      const fx = x + (rnd() - 0.5) * 2.6;
-      const fz = z + (rnd() - 0.5) * 2.6;
-      spots.push({ x: fx, z: fz, h: heights.heightAt(fx, fz), yaw: rnd() * Math.PI * 2, s: 0.85 + rnd() * 0.5 });
-    }
-  }
-
-  const mesh = new THREE.InstancedMesh(flowerGeometry(), mat, Math.max(1, spots.length));
-  const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const e = new THREE.Euler();
-  spots.forEach((sp, i) => {
-    e.set(0, sp.yaw, 0);
-    q.setFromEuler(e);
-    m.compose(new THREE.Vector3(sp.x, sp.h - 0.02, sp.z), q, new THREE.Vector3(sp.s, sp.s, sp.s));
-    mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, palette[Math.floor(rnd() * palette.length)]);
-  });
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  mesh.receiveShadow = true;
-  mesh.castShadow = false;
-  mesh.frustumCulled = false;
-  scene.add(mesh);
-
-  let windTime = 0;
+  const count = Math.max(48, Math.floor(CONFIG.grass.count / CONFIG.veg.wildflowerEvery));
+  const col = new THREE.Color();
+  const rnd = mulberry32(31337);
+  const pool = new Pool(
+    flowerSprigGeometry(),
+    windMaterial(),
+    count,
+    heights,
+    [],
+    scene,
+    () => {
+      const j = 0.92 + rnd() * 0.16;
+      return col.setRGB(j, j, j * (0.97 + rnd() * 0.05)).clone();
+    },
+    424243,
+  );
+  const moveRnd = mulberry32(778);
   return {
-    update(dt: number, focus: THREE.Vector3) {
-      windTime += dt * CONFIG.grass.windSpeed;
-      const shader = mat.userData.shader as GrassShader | undefined;
-      if (shader?.uniforms) {
-        (shader.uniforms.uWindTime as { value: number }).value = windTime;
-        (shader.uniforms.uPlayerXZ as { value: THREE.Vector2 }).value.set(focus.x, focus.z);
-      }
+    mesh: pool.mesh,
+    flowerCount: count,
+    update(_dt: number, focus: THREE.Vector3) {
+      // Wind clock/player uniforms are driven by buildGrass's update; this
+      // field only keeps its pool following the player.
+      pool.update(focus.x, focus.z, moveRnd);
     },
   };
 }
