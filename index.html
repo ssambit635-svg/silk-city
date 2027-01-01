@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>HORIZON X — Grand Prix</title>
+    <style>
+      html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#120d12; font-family: system-ui, -apple-system, sans-serif; }
+      #game { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; outline:none; }
+      .hud { position:fixed; pointer-events:none; user-select:none; -webkit-user-select:none; color:#fff7ee; text-shadow:0 2px 12px rgba(0,0,0,.75); }
+      #speedo { right:24px; bottom:20px; text-align:right; }
+      #speedo .num { font-size:66px; font-weight:800; letter-spacing:1px; line-height:1; }
+      #speedo .unit { font-size:13px; letter-spacing:4px; opacity:.85; }
+      #speedo .gear { font-size:20px; font-weight:700; color:#ffd75e; margin-top:2px; }
+      #rpmwrap { width:230px; height:10px; background:rgba(0,0,0,.55); border:1px solid rgba(255,255,255,.35); border-radius:5px; overflow:hidden; margin-top:8px; margin-left:auto; }
+      #rpm { height:100%; width:0%; background:linear-gradient(90deg,#3ddc84,#ffd75e,#ff5347); }
+      #nitrowrap { width:230px; height:14px; background:rgba(0,0,0,.55); border:1px solid rgba(120,190,255,.5); border-radius:7px; overflow:hidden; margin-top:6px; margin-left:auto; position:relative; }
+      #nitro { height:100%; width:100%; background:linear-gradient(90deg,#1a5cff,#39c1ff,#a8f0ff); transition:width .08s linear; }
+      #nitrowrap::after { content:'NITRO'; position:absolute; inset:0; font-size:9px; letter-spacing:3px; color:#eaf6ff; display:flex; align-items:center; justify-content:center; font-weight:800; text-shadow:0 1px 3px rgba(0,0,0,.9); }
+      #nitrowrap.active { border-color:#a8f0ff; box-shadow:0 0 16px rgba(90,200,255,.9); }
+
+      #racebar { left:50%; top:16px; transform:translateX(-50%); display:flex; gap:10px; }
+      .pill { font-size:15px; letter-spacing:2.5px; font-weight:700; background:rgba(8,10,18,.62); padding:8px 16px; border-radius:20px; border:1px solid rgba(255,255,255,.18); }
+      #pos { color:#ffd75e; }
+      #time { font-variant-numeric: tabular-nums; }
+
+      #tower { right:24px; top:96px; min-width:190px; font-size:13px; }
+      #tower .row { display:flex; align-items:center; gap:8px; background:rgba(8,10,18,.55); padding:4px 10px; margin-bottom:3px; border-radius:5px; border-left:3px solid rgba(255,255,255,.25); }
+      #tower .row.me { background:rgba(255,215,94,.22); border-left-color:#ffd75e; font-weight:800; }
+      #tower .pos { width:22px; opacity:.8; }
+      #tower .name { flex:1; letter-spacing:1px; }
+
+      #hint { left:50%; bottom:14px; transform:translateX(-50%); font-size:12.5px; letter-spacing:.4px; background:rgba(8,12,20,.5); padding:7px 16px; border-radius:20px; white-space:nowrap; }
+      #hint b { color:#ffd75e; }
+      #msg { left:50%; top:26%; transform:translateX(-50%); font-size:42px; font-weight:800; letter-spacing:6px; color:#ffd75e; opacity:0; transition:opacity .25s; text-align:center; }
+      #debug { left:10px; top:10px; font:12px/1.5 ui-monospace,monospace; background:rgba(0,0,0,.45); padding:6px 10px; border-radius:6px; white-space:pre; }
+
+      .overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; background:radial-gradient(ellipse at 50% 35%, rgba(60,28,16,.82), rgba(8,6,10,.95)); z-index:20; padding:20px; color:#fff7ee; }
+      .overlay h1 { font-size:74px; letter-spacing:14px; margin:0 0 4px; font-weight:900; background:linear-gradient(180deg,#fff,#ffb347); -webkit-background-clip:text; background-clip:text; color:transparent; }
+      .overlay h2 { font-size:14px; letter-spacing:6px; margin:0 0 14px; opacity:.85; font-weight:600; }
+      .overlay .sub { font-size:12.5px; letter-spacing:2px; opacity:.65; margin-bottom:24px; }
+      .overlay .controls { font-size:15px; line-height:1.9; opacity:.92; margin-bottom:26px; }
+      .overlay .controls b { color:#ffd75e; }
+      .overlay .bigbtn { font-family:inherit; font-size:20px; letter-spacing:4px; font-weight:800; color:#1a1108; background:linear-gradient(180deg,#ffd75e,#ff9a3c); border:none; border-radius:8px; padding:14px 46px; cursor:pointer; box-shadow:0 6px 24px rgba(0,0,0,.5); }
+      .overlay .bigbtn:hover { filter:brightness(1.08); }
+      .hidden { display:none !important; }
+
+      #touchui { position:fixed; inset:0; pointer-events:none; z-index:15; }
+      .tbtn { position:absolute; pointer-events:auto; width:68px; height:68px; border-radius:50%; border:2px solid rgba(255,255,255,.5); background:rgba(10,16,24,.55); color:#eaf2ff; font-weight:800; font-size:13px; letter-spacing:1px; display:flex; align-items:center; justify-content:center; }
+      #t-left { left:18px; bottom:110px; }
+      #t-right { left:100px; bottom:110px; }
+      #t-gas { right:18px; bottom:110px; width:84px; height:84px; }
+      #t-brake { right:112px; bottom:36px; }
+      #t-hand { right:18px; bottom:36px; }
+      #t-cam { right:18px; top:70px; width:56px; height:56px; }
+      #t-nitro { right:84px; top:70px; width:56px; height:56px; border-color:rgba(120,190,255,.8); color:#a8f0ff; }
+
+      /* minimap */
+      #minimap { position:fixed; left:18px; bottom:18px; width:196px; height:196px; pointer-events:none; z-index:12; opacity:.95; }
+
+      /* results + pause panels */
+      #results, #pausepanel {
+        position:fixed; left:50%; top:50%; transform:translate(-50%,-50%);
+        z-index:30; color:#fff7ee; background:rgba(12,10,16,.92);
+        border:1px solid rgba(255,215,94,.4); border-radius:14px;
+        padding:22px 28px; min-width:min(620px, 90vw);
+        box-shadow:0 20px 70px rgba(0,0,0,.7);
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      #results h3 { margin:0 0 14px; font-size:30px; letter-spacing:5px; color:#ffd75e; text-align:center; }
+      .rgrid { display:grid; grid-template-columns:1fr 1fr; gap:22px; }
+      .rhead { font-size:11px; letter-spacing:3px; opacity:.65; margin-bottom:6px; }
+      .rrow { display:flex; justify-content:space-between; gap:16px; font-size:14px; padding:4px 8px; border-radius:4px; }
+      .rrow b { font-variant-numeric:tabular-nums; opacity:.95; }
+      .rrow.me { background:rgba(255,215,94,.2); font-weight:800; }
+      .rfoot { margin-top:16px; text-align:center; font-size:12px; opacity:.75; letter-spacing:1px; }
+      .rfoot b { color:#ffd75e; }
+      #pausepanel { text-align:center; min-width:min(380px, 86vw); }
+      #pausepanel h3 { margin:0 0 8px; font-size:26px; letter-spacing:6px; color:#ffd75e; }
+      #pausepanel p { margin:6px 0; font-size:13px; opacity:.85; }
+      body.photo #speedo, body.photo #racebar, body.photo #hint, body.photo #tower, body.photo #minimap { display:none; }
+      body.photo #game { cursor: grab; }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+
+    <div id="racebar" class="hud">
+      <div class="pill" id="lap">LAP 1 / 3</div>
+      <div class="pill" id="pos">P1 / 6</div>
+      <div class="pill" id="time">0:00.00</div>
+    </div>
+
+    <div id="tower" class="hud"></div>
+    <div id="msg" class="hud"></div>
+
+    <div id="speedo" class="hud">
+      <div class="num" id="speed">0</div>
+      <div class="unit">KM/H</div>
+      <div class="gear" id="gear">D</div>
+      <div id="rpmwrap"><div id="rpm"></div></div>
+      <div id="nitrowrap"><div id="nitro"></div></div>
+    </div>
+
+    <canvas id="minimap" width="392" height="392"></canvas>
+
+    <div id="results" class="hidden"></div>
+    <div id="pausepanel" class="hidden">
+      <h3>PAUSED</h3>
+      <p><b>Esc / P</b> resume · <b>R</b> restart the grid</p>
+      <p><b>F</b> photo mode · <b>M</b> music</p>
+    </div>
+
+    <div id="hint" class="hud"><b>WASD</b> drive · <b>Space</b> drift · <b>double Space</b> NITRO · <b>C</b> cameras (chase / 360 / far / hood) · <b>right-drag</b> 360 look · <b>R</b> grid</div>
+    <div id="debug" class="hud hidden"></div>
+
+    <div id="touchui" class="hidden">
+      <div class="tbtn" id="t-left">◀</div>
+      <div class="tbtn" id="t-right">▶</div>
+      <div class="tbtn" id="t-gas">GAS</div>
+      <div class="tbtn" id="t-brake">BRK</div>
+      <div class="tbtn" id="t-hand">DRIFT</div>
+      <div class="tbtn" id="t-cam">CAM</div>
+      <div class="tbtn" id="t-nitro">NITRO</div>
+    </div>
+
+    <div id="menuov" class="overlay">
+      <h1>HORIZON X</h1>
+      <h2>GRAND PRIX CIRCUIT</h2>
+      <div class="sub">3 LAPS · 6 CARS · 2.8 KM F1-STYLE LOOP</div>
+      <div class="controls">
+        <b>W / ↑</b> accelerate · <b>S / ↓</b> brake / reverse · <b>A D / ← →</b> steer<br/>
+        <b>Space</b> handbrake drift · <b>double-tap Space</b> NITRO · <b>C</b> camera (chase / 360 / far / hood)<br/>
+        <b>right-drag</b> orbit the car · <b>F</b> photo mode · <b>Esc</b> pause · <b>M</b> music · <b>R</b> restart<br/>
+        Beat 5 AI Corvettes over 3 laps — 2.8 km F1-style circuit, sunset conditions.
+      </div>
+      <button class="bigbtn" id="btn-start">▶ &nbsp;START ENGINE</button>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
