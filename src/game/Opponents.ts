@@ -1,6 +1,9 @@
 import * as BABYLON from '@babylonjs/core';
 import { TRACK, CAR, RACE } from './config';
 import type { Track } from './Track';
+import { dressCarModel, type CarDressRefs } from './CarDress';
+import { CarLights } from './CarLights';
+import type { CarPaintName } from './CarMaterials';
 
 /*
  * AI grid cars: they follow the racing line on the circuit, brake for corners,
@@ -45,12 +48,12 @@ export interface OpponentHit {
   opponent: Opponent | null;
 }
 
-const LIVERIES: [string, number, number, number][] = [
-  ['vale', 0.05, 0.35, 0.85],
-  ['kestrel', 0.9, 0.7, 0.1],
-  ['mako', 0.1, 0.75, 0.45],
-  ['borea', 0.85, 0.85, 0.9],
-  ['zephyr', 0.55, 0.15, 0.8],
+const LIVERIES: [string, number, number, number, CarPaintName][] = [
+  ['vale', 0.05, 0.35, 0.85, 'blue'],
+  ['kestrel', 0.9, 0.7, 0.1, 'amber'],
+  ['mako', 0.1, 0.75, 0.45, 'green'],
+  ['borea', 0.85, 0.85, 0.9, 'white'],
+  ['zephyr', 0.55, 0.15, 0.8, 'violet'],
 ];
 
 export class Opponents {
@@ -58,6 +61,8 @@ export class Opponents {
   private scene: BABYLON.Scene;
   private track: Track;
   private shadowGen: BABYLON.ShadowGenerator | null = null;
+  private lights: CarLights[] = [];
+  private dresses: (CarDressRefs | null)[] = [];
   private playerRef: { pos: BABYLON.Vector3; vel: BABYLON.Vector3; yaw: number } | null = null;
 
   constructor(scene: BABYLON.Scene, track: Track, shadowGen: BABYLON.ShadowGenerator | null) {
@@ -118,17 +123,18 @@ export class Opponents {
         realRoot.position.set(0, 0, 0);
         realRoot.rotation.set(0, 0, 0);
 
-        // recolour the body paint per livery
+        // Phase 3: same automotive material library as the player, in the
+        // livery colour for this grid slot
         const l = LIVERIES[i % LIVERIES.length];
+        const dress = dressCarModel(scene, realRoot, l[4], `opp${i}`, this.shadowGen);
+        this.dresses[i] = dress;
         for (const m of realRoot.getChildMeshes()) {
-          const mat = m.material as BABYLON.PBRMaterial | null;
-          if (mat && mat.name.startsWith('material') && !mat.name.startsWith('material_14') && mat.name.includes('opp')) {
-            mat.albedoColor = new BABYLON.Color3(l[1], l[2], l[3]);
-          }
           m.isPickable = false;
           m.receiveShadows = true;
           this.shadowGen?.addShadowCaster(m, false);
         }
+        // one cheap light rig each (lenses + a spot, no beam volumes)
+        this.lights[i] = new CarLights(scene, car.root, dress, false);
         // rig wheels
         const names: [string, boolean][] = [['wheel_FL', true], ['wheel_FR', true], ['wheel_BL', false], ['wheel_BR', false]];
         for (const [wn, front] of names) {
@@ -198,7 +204,8 @@ export class Opponents {
     const track = this.track;
     const n = track.samples.length;
 
-    for (const car of this.cars) {
+    for (let ci = 0; ci < this.cars.length; ci++) {
+      const car = this.cars[ci];
       // crash recovery: spin, slide, settle
       if (car.crashTimer > 0) {
         car.crashTimer -= dt;
@@ -307,6 +314,10 @@ export class Opponents {
       car.root.rotation.y = car.yaw;
       const spin = (car.speed / CAR.wheelRadius) * dt;
       for (const w of car.spin) w.rotation.x += spin;
+      this.lights[ci]?.update(dt, {
+        speed: car.speed, throttle: 0.6, brake: car.crashTimer > 0 ? 1 : 0.0,
+        handbrake: false, steer: 0, boosting: false, reversing: false,
+      });
     }
     return best;
   }

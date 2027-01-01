@@ -130,8 +130,8 @@ export const WEATHER: Record<WeatherKey, WeatherPreset> = {
     skyColor: [0.52, 0.58, 0.64],
     groundColor: [0.16, 0.17, 0.18],
     skyIntensity: 1.05,
-    fogColor: [0.34, 0.38, 0.42],
-    fogDensity: 0.0092,
+    fogColor: [0.36, 0.41, 0.47],
+    fogDensity: 0.0062,
     fogMode: BABYLON.Scene.FOGMODE_EXP2,
     cloudAmount: 1.0,
     cloudColor: [0.40, 0.44, 0.48],
@@ -269,8 +269,11 @@ export interface AtmosphereRefs {
   hemiLight: BABYLON.HemisphericLight;
   shadowGen: BABYLON.ShadowGenerator;
   camera?: BABYLON.Camera;
-  /** name of an attached SSAO pipeline that must be paused while resources swap */
-  ssaoPipeline?: string;
+  /**
+   * ambient-occlusion pipeline names that must be muted for a moment while the
+   * environment cubemap is swapped (see apply())
+   */
+  ssaoNames?: string[];
 }
 
 /** builds the sky dome, sun disc and cloud planes for the active preset */
@@ -286,6 +289,8 @@ export class Atmosphere {
   private rain: BABYLON.ParticleSystem | null = null;
   private snow: BABYLON.ParticleSystem | null = null;
   private precipAnchor: BABYLON.Vector3 = new BABYLON.Vector3();
+  private ssaoMuted = false;
+  private ssaoMuteTimer: number | null = null;
 
   constructor(scene: BABYLON.Scene, refs: AtmosphereRefs, start: WeatherKey = 'golden') {
     this.scene = scene;
@@ -446,15 +451,20 @@ export class Atmosphere {
     const p = WEATHER[key];
     this.preset = p;
     const scene = this.scene;
-    const { pipeline, sunLight, hemiLight, shadowGen, camera, ssaoPipeline } = this.refs;
+    const { pipeline, sunLight, hemiLight, shadowGen } = this.refs;
 
-    // The SSAO prepass caches the scene's render targets; swapping the
-    // environment cubemap while it is attached leaves it pointing at a
-    // disposed texture. Pause it for a couple of frames across the swap.
-    const mgr = scene.postProcessRenderPipelineManager;
-    const ssaoAttached = !!ssaoPipeline && !!camera &&
-      !!mgr.supportedPipelines?.some((pl) => pl.name === ssaoPipeline);
-    if (ssaoAttached) mgr.detachCamerasFromRenderPipeline(ssaoPipeline!, camera!);
+    // NOTE: never dispose/rebuild SSAO here. The pipeline's post processes are
+    // nulled by dispose(), and PostProcessRenderEffect.isSupported then walks
+    // them and throws inside scene.render() *after* the frame has been cleared
+    // -> a frozen, single-colour canvas. Instead we simply mute SSAO for a few
+    // frames while the environment cubemap is swapped.
+    const ssaoNames = this.refs.ssaoNames ?? [];
+    if (!this.ssaoMuted && ssaoNames.length) this.ssaoMuted = true;
+    if (this.ssaoMuteTimer !== null) clearTimeout(this.ssaoMuteTimer);
+    this.ssaoMuteTimer = setTimeout(() => {
+      this.ssaoMuted = false;
+      this.ssaoMuteTimer = null;
+    }, 300) as unknown as number;
 
     this.sunDir.set(p.sunDir[0], p.sunDir[1], p.sunDir[2]).normalize();
 
@@ -467,6 +477,10 @@ export class Atmosphere {
     dt.update();
     dt.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
     dt.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    // the dome's UV origin is at the bottom of the sphere, so the equirect
+    // panorama has to be flipped or the sky shows the ground half
+    dt.vScale = -1;
+    dt.vOffset = 1;
     skyTex.emissiveTexture = dt;
     skyTex.diffuseTexture = null as unknown as BABYLON.BaseTexture;
 
@@ -524,28 +538,11 @@ export class Atmosphere {
     pipeline.sharpenEnabled = true;
     pipeline.sharpen.edgeAmount = 0.28;
     pipeline.sharpen.colorAmount = 1.0;
+  }
 
-    if (ssaoAttached) {
-      // dispose the SSAO pipeline outright and rebuild it from scratch: the old
-      // one keeps stale references to the disposed environment texture.
-      setTimeout(() => {
-        try { mgr.detachCamerasFromRenderPipeline(ssaoPipeline!, camera!); } catch { /* ignore */ }
-        try {
-          scene.postProcessRenderPipelineManager.supportedPipelines
-            .filter((pl) => pl.name === ssaoPipeline)
-            .forEach((pl) => pl.dispose());
-          const ssao = new BABYLON.SSAO2RenderingPipeline(ssaoPipeline!, scene, { ssaoRatio: 0.5, blurRatio: 1 }, [], false);
-          ssao.totalStrength = 0.85;
-          ssao.radius = 1.6;
-          ssao.samples = 16;
-          ssao.maxZ = 250;
-          ssao.minZAspect = 0.2;
-          mgr.attachCamerasToRenderPipeline(ssaoPipeline!, camera!);
-        } catch (err) {
-          console.warn('[horizon-x] SSAO rebuild failed:', err);
-        }
-      }, 120);
-    }
+  /** true while ambient occlusion should be skipped (env-map swap in flight) */
+  get ssaoPaused(): boolean {
+    return this.ssaoMuted;
   }
 
   /** keep sky, sun and precipitation centred on the camera */

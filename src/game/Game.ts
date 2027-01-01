@@ -6,6 +6,8 @@ import { Opponents } from './Opponents';
 import { Input } from './Input';
 import { HUD } from './HUD';
 import { AudioSys } from './Audio';
+import { AudioEngine, POWERTRAINS, gearState } from './AudioEngine';
+import { RainSystem } from './RainSystem';
 import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
 import { Atmosphere, WEATHER } from './Atmosphere';
 import type { WeatherKey } from './Atmosphere';
@@ -29,6 +31,9 @@ export class Game {
   private input = new Input();
   private hud = new HUD();
   private audio = new AudioSys();
+  private engineAudio = new AudioEngine(POWERTRAINS.stingray);
+  private rainSys: RainSystem | null = null;
+  private audioGear = 0;
   private started = false;
   private camMode: CamMode = 'chase';
   private camPos = new BABYLON.Vector3(-400, 8, 70);
@@ -68,6 +73,7 @@ export class Game {
   private photoMode = false;
   private resultsAt = 0;
   private resultsShown = false;
+  private ssaoAttached = false;
   private lapTimes: number[] = [];
   private lastStandings: { name: string; isPlayer: boolean; progress: number; finished: boolean }[] = [];
   private atmo: Atmosphere | null = null;
@@ -110,14 +116,24 @@ export class Game {
     const sg0 = (this.world as unknown as { shadowGen: BABYLON.ShadowGenerator }).shadowGen;
     this.atmo = new Atmosphere(this.scene, {
       scene: this.scene, pipeline, sunLight: sun, hemiLight: hemi, shadowGen: sg0,
-      camera: this.camera, ssaoPipeline: 'ssao',
+      camera: this.camera, ssaoNames: ['ssao'],
     }, this.weather);
     this.world.setSurfaceWeather(WEATHER[this.weather].precipitation, WEATHER[this.weather].precipRate);
 
-    // contact shading: soft ambient occlusion grounds the car, kerbs and barriers
-    let ssao: BABYLON.SSAO2RenderingPipeline | null = null;
+    // Phase 3 rain: splashes, tyre spray, road mist, puddles, lens droplets
     try {
-      ssao = new BABYLON.SSAO2RenderingPipeline('ssao', this.scene, { ssaoRatio: 0.5, blurRatio: 1 }, [], false);
+      this.rainSys = new RainSystem(this.scene, this.camera);
+      this.applyWetness();
+    } catch (err) {
+      console.warn('[horizon-x] rain system unavailable:', err);
+    }
+
+    // contact shading: soft ambient occlusion grounds the car, kerbs and barriers.
+    // Built ONCE and never disposed: disposing an SSAO2 pipeline nulls its post
+    // processes while the render effect still lists them, so the next frame
+    // throws inside scene.render() after the clear -> frozen single-colour frame.
+    try {
+      const ssao = new BABYLON.SSAO2RenderingPipeline('ssao', this.scene, { ssaoRatio: 0.5, blurRatio: 1 }, [], false);
       ssao.totalStrength = 0.85;
       ssao.radius = 1.6;
       ssao.samples = 16;
@@ -179,13 +195,61 @@ export class Game {
     this.engine.runRenderLoop(() => {
       if (this.disposed) return;
       try {
-        this.tick();
+        this.syncSsao();
+        try {
+          this.tick();
+        } catch (err) {
+          this.logError(err);
+        }
+        // render outside the tick() guard: a failed simulation step must never
+        // freeze the canvas on the last cleared frame
         this.scene.render();
       } catch (err) {
         this.logError(err);
       }
     });
     window.addEventListener('resize', () => this.engine.resize());
+  }
+
+  /** per-car engine synthesis: rpm, gear shifts, induction, tyres, wind */
+  private updateEngineAudio(dt: number, drive: { throttle: number; brake: number; steer: number; handbrake: boolean }) {
+    const p = POWERTRAINS.stingray;
+    const gs = gearState(p, this.car.speed);
+    const rpmNow = Math.max(0.08, Math.min(1, Math.max(gs.rpm, this.car.rpm)));
+    if (gs.gear !== this.audioGear) {
+      this.engineAudio.shift(gs.gear > this.audioGear);
+      this.audioGear = gs.gear;
+    }
+    this.engineAudio.update(dt, {
+      rpm: rpmNow,
+      speed01: Math.min(1, Math.abs(this.car.speed) / p.topSpeed),
+      throttle: drive.throttle,
+      gear: gs.gear,
+      boosting: this.car.boosting,
+      drifting: this.car.drifting,
+      offTrack: this.car.offTrack,
+      speed: this.car.speed,
+    });
+  }
+
+  /**
+   * Ambient occlusion is muted for the few frames of an environment-map swap by
+   * detaching/attaching the camera — never by disposing the pipeline (see the
+   * note in the constructor).
+   */
+  private syncSsao() {
+    const ssao = this.ssao;
+    if (!ssao) return;
+    const want = !(this.atmo?.ssaoPaused ?? false);
+    if (want === this.ssaoAttached) return;
+    try {
+      const mgr = this.scene.postProcessRenderPipelineManager;
+      if (want) mgr.attachCamerasToRenderPipeline('ssao', this.camera);
+      else mgr.detachCamerasFromRenderPipeline('ssao', this.camera);
+      this.ssaoAttached = want;
+    } catch (err) {
+      this.logError(err);
+    }
   }
 
   /** procedural radial speed lines that fly in from the screen edges */
@@ -255,6 +319,7 @@ export class Game {
 
   private start() {
     this.audio.unlock();
+    this.engineAudio.ensure();
     this.audio.startMusic();
     this.started = true;
     this.intro = 3.4;
@@ -295,7 +360,20 @@ export class Game {
     this.atmo.apply(key);
     const p = WEATHER[key];
     this.world.setSurfaceWeather(p.precipitation, p.precipRate);
+    this.applyWetness();
     this.hud.message(p.label, 1.4);
+  }
+
+  /** pipe the active preset's wetness / darkness into rain, glass and lamps */
+  private applyWetness() {
+    const p = WEATHER[this.weather];
+    const wet = p.precipitation === 'rain' ? 1 : p.precipitation === 'snow' ? 0.1 : p.key === 'overcast' ? 0.18 : 0;
+    this.rainSys?.setWetness(wet);
+    this.car.setWetness(wet);
+    // darker presets need stronger lamps; dense fog makes the beams visible
+    const darkness = Math.max(0, Math.min(1, 1 - p.sunIntensity / 3.4));
+    const fog = p.fogDensity;
+    if (this.car.lights) this.car.lights.setEnvironment(Math.max(darkness, wet * 0.6), fog + wet * 0.004);
   }
 
   private cycleWeather() {
@@ -369,7 +447,15 @@ export class Game {
         const fps = this.fpsSamples / this.fpsAccum;
         if (fps < 38) {
           this.qualityDropped = true;
-          this.ssao?.dispose();
+          // Detach — do NOT dispose. Disposing an SSAO2 pipeline nulls its post
+          // processes while the render effect still lists them, which makes
+          // every following frame throw inside scene.render() after the clear
+          // (the frame freezes on a flat field of the clear colour).
+          try {
+            this.scene.postProcessRenderPipelineManager
+              .detachCamerasFromRenderPipeline('ssao', this.camera);
+          } catch { /* ignore */ }
+          this.ssaoAttached = false;
           this.ssao = null;
           this.scene.getEngine().setHardwareScalingLevel(1.25);
           console.warn(`[horizon-x] low fps (${fps.toFixed(0)}), quality lowered`);
@@ -471,6 +557,13 @@ export class Game {
     this.world.followCar(this.car.pos);
     this.atmo?.update(dt, this.camera.position);
     this.updateSpeedFx(dt);
+
+    // ---- Phase 3: rain layers + car-specific audio ----------------------
+    this.car.updateRain(dt);
+    this.rainSys?.update(dt, this.car.pos, this.car.forward(), this.car.speed, {
+      wet: 1, camPos: this.camera.position, camFwd: this.camera.getDirection(BABYLON.Axis.Z),
+    });
+    this.updateEngineAudio(dt, drive);
 
     // close the results panel after a few seconds and head back to the grid
     if (this.resultsShown && Date.now() > this.resultsAt) {

@@ -108,8 +108,8 @@ export const CAMERA = {
   chaseHeight: 2.05,
   farDist: 11.5,
   farHeight: 4.6,
-  hoodHeight: 0.92,
-  hoodForward: 0.05,
+  hoodHeight: 1.06,
+  hoodForward: 0.55,
   /** smooth 360 orbit camera around the car */
   orbitDist: 6.4,
   orbitMinDist: 3.4,

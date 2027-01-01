@@ -1,6 +1,10 @@
 import * as BABYLON from '@babylonjs/core';
 import { CAR, NITRO } from './config';
 import type { CrashHit } from './World';
+import { dressCarModel, type CarDressRefs } from './CarDress';
+import { CarLights } from './CarLights';
+import { CarSuspension } from './CarWheels';
+import { CarRain } from './CarRain';
 
 /*
  * Player supercar: real Sketchfab Corvette Stingray GLB (loaded async, with a
@@ -60,6 +64,7 @@ export class Vehicle {
   private shadowGen: BABYLON.ShadowGenerator | null = null;
   private fallback: BABYLON.Mesh | null = null;
   private headlight: BABYLON.SpotLight | null = null;
+  private poolMesh: BABYLON.Mesh | null = null;
   private lastInput: DriveInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
   private visualRoll = 0;
   private visualPitch = 0;
@@ -70,6 +75,15 @@ export class Vehicle {
   private flameLight: BABYLON.PointLight | null = null;
   private boostRing: BABYLON.Mesh | null = null;
   private contactShadow: BABYLON.Mesh | null = null;
+
+  /** Phase 3: automotive materials, lighting rig and suspension */
+  private dress: CarDressRefs | null = null;
+  lights: CarLights | null = null;
+  private suspension: CarSuspension | null = null;
+  private carRain: CarRain | null = null;
+  private lastAccel = 0;
+  private lastGear = -1;
+  private brakeHeat = 0;
 
   private static carContainer: Promise<BABYLON.AssetContainer> | null = null;
 
@@ -125,18 +139,8 @@ export class Vehicle {
     hl.parent = this.root;
     this.headlight = hl;
 
-    // fake warm light pool under the nose so the car looks lit at sunset
-    const pool = BABYLON.MeshBuilder.CreateDisc('lightPool', { radius: 6, tessellation: 20 }, scene);
-    pool.rotation.x = Math.PI / 2;
-    pool.position.set(0, 0.03, 6.5);
-    const pm = new BABYLON.StandardMaterial('lightPoolMat', scene);
-    pm.disableLighting = true;
-    pm.emissiveColor = new BABYLON.Color3(0.25, 0.22, 0.16);
-    pm.alpha = 0.12;
-    pm.backFaceCulling = false;
-    pool.material = pm;
-    pool.parent = this.root;
-    pool.isPickable = false;
+    // (the fake light pool that used to sit here is gone: headlights are real
+    //  spot lights + emissive lenses + fog beam volumes now, see CarLights)
   }
 
   /**
@@ -149,12 +153,8 @@ export class Vehicle {
     root.parent = this.body;
     this.detailRoot = root;
 
-    // exhausts: two chrome tips + flame cones (hidden until nitro)
-    const chrome = new BABYLON.PBRMaterial('detailChrome', scene);
-    chrome.albedoColor = new BABYLON.Color3(0.82, 0.84, 0.88);
-    chrome.metallic = 1;
-    chrome.roughness = 0.18;
-
+    // exhaust flame cones (hidden until nitro) — the chrome tips and all the
+    // body aero now come from CarDress
     const flameMat = new BABYLON.StandardMaterial('flameMat', scene);
     flameMat.disableLighting = true;
     flameMat.emissiveColor = new BABYLON.Color3(0.4, 0.7, 1.0);
@@ -162,16 +162,9 @@ export class Vehicle {
     flameMat.backFaceCulling = false;
 
     for (const side of [-1, 1]) {
-      const tip = BABYLON.MeshBuilder.CreateCylinder(`exhaustTip${side}`, { diameterTop: 0.11, diameterBottom: 0.09, height: 0.22, tessellation: 10 }, scene);
-      tip.rotation.x = Math.PI / 2;
-      tip.position.set(side * 0.32, 0.34, -2.2);
-      tip.material = chrome;
-      tip.parent = root;
-      tip.isPickable = false;
-
-      const flame = BABYLON.MeshBuilder.CreateCylinder(`flame${side}`, { diameterTop: 0.02, diameterBottom: 0.2, height: 1.5, tessellation: 8 }, scene);
+      const flame = BABYLON.MeshBuilder.CreateCylinder(`flame${side}`, { diameterTop: 0.01, diameterBottom: 0.14, height: 0.9, tessellation: 8 }, scene);
       flame.rotation.x = -Math.PI / 2;
-      flame.position.set(side * 0.32, 0.34, -2.9);
+      flame.position.set(side * 0.285, 0.315, -2.62);
       flame.material = flameMat;
       flame.parent = root;
       flame.isPickable = false;
@@ -250,56 +243,6 @@ export class Vehicle {
     glow.setEnabled(false);
     this.boostRing = glow;
 
-    // roof scoop (procedural body detail)
-    const carbon = new BABYLON.PBRMaterial('detailCarbon', scene);
-    carbon.albedoColor = new BABYLON.Color3(0.035, 0.035, 0.04);
-    carbon.metallic = 0.35;
-    carbon.roughness = 0.42;
-
-    const scoop = BABYLON.MeshBuilder.CreateBox('roofScoop', { width: 0.52, height: 0.16, depth: 0.9 }, scene);
-    scoop.position.set(0, 1.24, -0.2);
-    scoop.material = carbon;
-    scoop.parent = root;
-    scoop.isPickable = false;
-
-    // rear diffuser fins
-    for (let i = -2; i <= 2; i++) {
-      const fin = BABYLON.MeshBuilder.CreateBox(`diffuserFin${i}`, { width: 0.06, height: 0.22, depth: 0.7 }, scene);
-      fin.position.set(i * 0.28, 0.24, -2.05);
-      fin.material = carbon;
-      fin.parent = root;
-      fin.isPickable = false;
-    }
-    // front dive planes
-    for (const side of [-1, 1]) {
-      const plane = BABYLON.MeshBuilder.CreateBox(`divePlane${side}`, { width: 0.34, height: 0.04, depth: 0.36 }, scene);
-      plane.position.set(side * 0.94, 0.3, 1.85);
-      plane.rotation.z = side * -0.12;
-      plane.material = carbon;
-      plane.parent = root;
-      plane.isPickable = false;
-    }
-    // side skirts
-    for (const side of [-1, 1]) {
-      const skirt = BABYLON.MeshBuilder.CreateBox(`sideSkirt${side}`, { width: 0.08, height: 0.12, depth: 2.1 }, scene);
-      skirt.position.set(side * 0.9, 0.17, 0);
-      skirt.material = carbon;
-      skirt.parent = root;
-      skirt.isPickable = false;
-    }
-    // mirror caps in body colour (so the silhouette reads from the 360 cam)
-    const paint = new BABYLON.PBRMaterial('detailPaint', scene);
-    paint.albedoColor = new BABYLON.Color3(0.62, 0.045, 0.05);
-    paint.metallic = 0.8;
-    paint.roughness = 0.26;
-    for (const side of [-1, 1]) {
-      const cap = BABYLON.MeshBuilder.CreateSphere(`mirrorCap${side}`, { diameter: 0.2, segments: 8 }, scene);
-      cap.scaling.set(1.25, 0.7, 0.9);
-      cap.position.set(side * 0.95, 0.93, 0.5);
-      cap.material = paint;
-      cap.parent = root;
-      cap.isPickable = false;
-    }
   }
 
   /** load the real Corvette GLB and rig it for driving */
@@ -330,39 +273,39 @@ export class Vehicle {
         this.wheels.push({ spin, front, restX: hub.x });
       }
 
-      // materials: tune the paint + collect the tail-light material for braking
+      // Phase 3: re-author every material (clear-coated paint, tinted glass,
+      // rubber, forged rims, brushed discs), then hang the lamp signatures and
+      // aero parts off the model.
+      // pass this.root (not rootNode): the wheel nodes were re-parented under
+      // their spin rigs above, so rootNode no longer owns them
+      const dress = dressCarModel(scene, this.root, 'red', 'player', this.shadowGen);
+      this.dress = dress;
       for (const m of rootNode.getChildMeshes()) {
-        const mat = m.material as BABYLON.PBRMaterial | null;
-        if (mat && mat.name.startsWith('material') && mat.name.includes('_player') && !mat.name.startsWith('material_14')) {
-          mat.albedoColor = new BABYLON.Color3(0.62, 0.045, 0.05);
-          mat.metallic = 0.8;
-          mat.roughness = 0.26;
-          mat.environmentIntensity = 1.0;
-          mat.clearCoat.isEnabled = true;
-          mat.clearCoat.intensity = 0.85;
-          mat.clearCoat.roughness = 0.08;
-        }
-        if (mat && mat.name.startsWith('Light')) {
-          mat.emissiveColor = new BABYLON.Color3(1, 0.92, 0.72);
-          mat.emissiveIntensity = 0.9;
-        }
-        if (mat && mat.name.startsWith('Glass_Red')) {
-          this.tailMat = mat;
-          this.brakeMats.push(mat);
-        }
-        // glass gets a little reflection so the 360 camera reads the cabin
-        if (mat && (mat.name.startsWith('Glass_001') || mat.name.startsWith('TintedGlass'))) {
-          mat.roughness = 0.05;
-          mat.metallic = 0.4;
-          mat.alpha = 0.72;
-        }
-        if (mat && mat.name.startsWith('Tire')) {
-          mat.roughness = 0.85;
-        }
         m.isPickable = false;
         m.receiveShadows = true;
         this.shadowGen?.addShadowCaster(m, false);
       }
+
+      // suspension + brake hardware ride on the visual body node
+      const bodyNode = this.body ?? this.root;
+      const susp = new CarSuspension(scene, bodyNode, dress, 'player');
+      susp.attach(bodyNode, this.shadowGen);
+      this.suspension = susp;
+
+      // lighting rig: LED beams, brake lamps, indicators, fog volumes
+      this.lights = new CarLights(scene, this.root, dress, true);
+
+      // water on glass + paint
+      const glassMat = rootNode.getChildMeshes()
+        .map((m) => m.material as BABYLON.PBRMaterial | null)
+        .find((m) => !!m && m.name.includes('carGlass') && m.name.includes('tint')) ?? null;
+      this.carRain = new CarRain(scene, glassMat, dress.paint);
+
+      // the old procedural light pool + underglow disc are replaced by real
+      // emissive lamps and the contact shadow
+      this.poolMesh?.dispose();
+      this.poolMesh = null;
+
       // hide the placeholder wedge
       this.fallback?.dispose();
       this.fallback = null;
@@ -370,6 +313,16 @@ export class Vehicle {
     } catch (err) {
       console.error('[horizon-x] Corvette model failed to load, keeping fallback:', err);
     }
+  }
+
+  /** wetness 0..1 drives the droplets on the glass and paint */
+  setWetness(w: number) {
+    this.carRain?.setWetness(w);
+  }
+
+  /** called by Game every frame with the camera position for the rain layer */
+  updateRain(dt: number) {
+    this.carRain?.update(dt);
   }
 
   setShadowGenerator(sg: BABYLON.ShadowGenerator) {
@@ -502,25 +455,38 @@ export class Vehicle {
     // visuals
     this.root.position.copyFrom(this.pos);
     this.root.rotation.y = this.yaw;
-    // body roll/pitch from acceleration and cornering (real 3D attitude)
-    this.visualPitch = BABYLON.Scalar.Lerp(this.visualPitch, -accel * 0.0035, Math.min(1, dt * 6));
-    this.visualRoll = BABYLON.Scalar.Lerp(this.visualRoll, -this.steerAngle * newVFwd * 0.005, Math.min(1, dt * 6));
-    if (this.body) {
+    this.lastAccel = accel;
+    // body roll / dive / squat + per-wheel travel (visual only, physics is
+    // untouched) lives in CarSuspension
+    if (this.suspension) {
+      this.suspension.update(dt, newVFwd, accel, this.steerAngle, vLat);
+      this.brakeHeat = Math.max(0, this.brakeHeat - dt * 0.35);
+      if (input.brake > 0.2 || input.handbrake) this.brakeHeat = Math.min(1, this.brakeHeat + dt * 1.6);
+      this.suspension.setBrakeHeat(this.brakeHeat * (Math.abs(newVFwd) > 12 ? 1 : 0.2));
+    } else if (this.body) {
+      // fallback (before the GLB lands)
+      this.visualPitch = BABYLON.Scalar.Lerp(this.visualPitch, -accel * 0.0035, Math.min(1, dt * 6));
+      this.visualRoll = BABYLON.Scalar.Lerp(this.visualRoll, -this.steerAngle * newVFwd * 0.005, Math.min(1, dt * 6));
       this.body.rotation.x = this.visualPitch;
       this.body.rotation.z = this.visualRoll;
-      // nose lifts slightly while boosting
-      this.body.position.y = this.boostAmount * 0.02;
     }
     const spin = (newVFwd / this.wheelRadius) * dt;
     for (const w of this.wheels) {
       w.spin.rotation.x += spin;
       if (w.front) w.spin.rotation.y = this.steerAngle;
     }
-    // brake lights
-    const braking = input.brake > 0.1 || input.handbrake;
-    if (this.tailMat) {
-      this.tailMat.emissiveColor = new BABYLON.Color3(1, 0.08, 0.04);
-      this.tailMat.emissiveIntensity = braking ? 1.9 : 0.22;
+    // lamp rig: beams, brake lamps, indicators, reverse lamps
+    if (this.lights) {
+      this.lights.update(dt, {
+        speed: newVFwd,
+        throttle: input.throttle,
+        brake: input.brake,
+        handbrake: input.handbrake,
+        steer: input.steer,
+        boosting: this.boosting,
+        reversing: newVFwd < -0.5,
+        crashFlash: this.lastCrash.hit && this.lastCrash.impact > 6 ? 1 : 0,
+      });
     }
     this.updateBoostVisuals(dt);
   }

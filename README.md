@@ -38,6 +38,45 @@ Cycle with **T** in game.
 
 Screenshots: `docs/screenshots/phase2-*.png` (golden hour, clear day, overcast, heavy rain, winter fog).
 
+## Vehicle craft, rain and sound (Phase 3)
+
+**Materials** (`CarMaterials.ts`) — the shipped GLB has 16 flat PBR materials and
+no maps. Every one is re-authored at load: clear-coated metallic paint with a
+procedural *flake* roughness map and a *scratch/swirl* clear-coat bump, tinted
+dielectric glass, rubber with grain, machined alloy wheels, brushed brake
+rotors, painted calipers, carbon-weave aero. All detail maps are generated on
+a canvas — nothing is downloaded.
+
+**Lamps** (`CarLights.ts`) — emissive lenses driven per frame plus two real
+spot lights per car whose direction follows the car's yaw. Brake lamps ramp
+3.6×, a brake-glow point light fires behind the car, indicators blink on hard
+lock, reverse lamps light in reverse, hazards flash after a crash. Additive
+"beam volume" cones fade in with fog density, so headlights *cut through* mist.
+
+**Rain** (`RainSystem.ts`) — splashes where drops land, two tyre-spray plumes
+thrown off the rear wheels (rate ∝ speed), a low road-mist sheet, animated
+puddle ripple rings, and droplets that bead and slide across the camera lens.
+The wet road gets a clear-coat water film and the car gets water on its glass
+and paint (`CarRain.ts`).
+
+**Audio** (`AudioEngine.ts`) — per-powertrain WebAudio synthesis: firing
+frequency from rpm × cylinder count, exhaust resonance, gear-change cut,
+turbo/supercharger whine, tyre scrub, road rumble, wind. Four distinct profiles:
+
+| Profile | Engine | Redline | Induction |
+|---|---|---|---|
+| `stingray` | 6.2 L V8 cross-plane | 6800 | NA |
+| `carx` | 2.0 L I4 | 7600 | turbo |
+| `polestar` | 2.0 L I4 hybrid | 6000 | supercharged |
+| `bugatti` | 8.0 L W16 | 6700 | quad-turbo |
+
+Offline renders of each profile: `docs/audio/engine-*.wav`.
+Live comparison page: `/audio.html`.
+
+**Animation** (`CarWheels.ts`) — body roll, brake dive, power squat, per-wheel
+suspension travel, steering, wheel spin and rotor heat glow, all on the visual
+hierarchy so the physics is untouched.
+
 ## Presentation features
 
 - **Environment reflections** — a procedural sunset cubemap (generated on a canvas, converted with Babylon's panorama tool) drives `scene.environmentTexture`, so the Corvette's clear-coat paint, chrome and glass pick up real sky reflections.
