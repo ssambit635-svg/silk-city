@@ -2,6 +2,7 @@ import * as BABYLON from '@babylonjs/core';
 import { CAR, NITRO } from './config';
 import type { CrashHit } from './World';
 import { dressCarModel, type CarDressRefs } from './CarDress';
+import type { CarPaintName } from './CarMaterials';
 import { CarLights } from './CarLights';
 import { CarSuspension } from './CarWheels';
 import { CarRain } from './CarRain';
@@ -85,16 +86,24 @@ export class Vehicle {
   private lastGear = -1;
   private brakeHeat = 0;
 
-  private static carContainer: Promise<BABYLON.AssetContainer> | null = null;
+  private static carContainers = new Map<string, Promise<BABYLON.AssetContainer>>();
 
   /** the Corvette GLB is shared by the player and the AI grid: load it once */
-  static loadCarContainer(scene: BABYLON.Scene): Promise<BABYLON.AssetContainer> {
-    if (!Vehicle.carContainer) {
-      const url = (globalThis as { __CAR_MODEL_URL?: string }).__CAR_MODEL_URL ?? '/models/corvette.glb';
-      Vehicle.carContainer = BABYLON.LoadAssetContainerAsync(url, scene);
+  static loadCarContainer(scene: BABYLON.Scene, urlOverride?: string): Promise<BABYLON.AssetContainer> {
+    const url = urlOverride ?? (globalThis as { __CAR_MODEL_URL?: string }).__CAR_MODEL_URL ?? '/models/corvette.glb';
+    let c = Vehicle.carContainers.get(url);
+    if (!c) {
+      c = BABYLON.LoadAssetContainerAsync(url, scene);
+      Vehicle.carContainers.set(url, c);
     }
-    return Vehicle.carContainer;
+    return c;
   }
+
+  /** which GLB the player drives + its paint (used by the vehicle select UI) */
+  carModel = '/models/corvette.glb';
+  carPaint: CarPaintName = 'red';
+  /** name of the GLB paint material pattern to recolour (per model) */
+  paintMatPattern = /^material$/i;
 
   constructor(scene: BABYLON.Scene) {
     this.root = new BABYLON.TransformNode('playerCar', scene);
@@ -248,7 +257,7 @@ export class Vehicle {
   /** load the real Corvette GLB and rig it for driving */
   async loadModel(scene: BABYLON.Scene): Promise<void> {
     try {
-      const container = await Vehicle.loadCarContainer(scene);
+      const container = await Vehicle.loadCarContainer(scene, this.carModel);
       // instance a private copy — never re-parent nodes that belong to the container
       const cloned = container.instantiateModelsToScene((name) => `${name}_player`, true, { doNotInstantiate: true });
       const rootNode = cloned.rootNodes[0] as BABYLON.TransformNode;
@@ -278,7 +287,7 @@ export class Vehicle {
       // aero parts off the model.
       // pass this.root (not rootNode): the wheel nodes were re-parented under
       // their spin rigs above, so rootNode no longer owns them
-      const dress = dressCarModel(scene, this.root, 'red', 'player', this.shadowGen);
+      const dress = dressCarModel(scene, this.root, this.carPaint, 'player', this.shadowGen, this.paintMatPattern);
       this.dress = dress;
       for (const m of rootNode.getChildMeshes()) {
         m.isPickable = false;
@@ -313,6 +322,62 @@ export class Vehicle {
     } catch (err) {
       console.error('[horizon-x] Corvette model failed to load, keeping fallback:', err);
     }
+  }
+
+  /**
+   * Swap the player's car model / paint at runtime (garage selection).
+   * Disposes the current visual and re-runs the loader.
+   */
+  setModel(url: string, paint: CarPaintName, paintMat: RegExp) {
+    const changedModel = url !== this.carModel;
+    this.carModel = url;
+    this.carPaint = paint;
+    this.paintMatPattern = paintMat;
+    if (!changedModel && this.dress?.paint) {
+      // same GLB: recolour the existing paint material in place
+      const scene = this.root.getScene ? this.root.getScene() : null;
+      if (scene && this.dress.paint) {
+        import('./CarMaterials').then(({ applyPaintTo }) => {
+          if (this.dress?.paint) applyPaintTo(this.dress.paint, scene, paint);
+        });
+      }
+      return;
+    }
+    // model swap: tear down the old visual and load the new one
+    this.modelReady = false;
+    for (const w of this.wheels) w.spin.dispose();
+    this.wheels = [];
+    this.body?.getChildMeshes(false).forEach((m) => m.dispose());
+    this.detailRoot?.getChildMeshes(false).forEach((m) => m.dispose());
+    this.lights?.dispose();
+    this.lights = null;
+    this.suspension?.dispose();
+    this.suspension = null;
+    const scene = this.root.getScene ? this.root.getScene() : null;
+    if (scene) {
+      void this.loadModel(scene).then(() => {
+        if (this.lights === null && this.dress) {
+          // rebuild the rigs against the freshly loaded model
+          this.rebuildAfterSwap(scene);
+        }
+      });
+    }
+  }
+
+  private rebuildAfterSwap(scene: BABYLON.Scene) {
+    const d = this.dress;
+    if (!d) return;
+    const bodyNode = this.body ?? this.root;
+    const susp = new CarSuspension(scene, bodyNode, d, 'player');
+    susp.attach(bodyNode, this.shadowGen);
+    this.suspension = susp;
+    this.lights = new CarLights(scene, this.root, d, true);
+    const glassMat = this.root.getChildMeshes(false)
+      .map((m) => m.material as BABYLON.PBRMaterial | null)
+      .find((m) => !!m && m.name.includes('carGlass') && m.name.includes('tint')) ?? null;
+    const wet = this.carRain ? 1 : 0;
+    this.carRain = new CarRain(scene, glassMat, d.paint);
+    if (wet) this.carRain.setWetness(1);
   }
 
   /** wetness 0..1 drives the droplets on the glass and paint */

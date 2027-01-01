@@ -71,6 +71,7 @@ export function dressCarModel(
   paint: CarPaintName,
   tag: string,
   shadowGen: BABYLON.ShadowGenerator | null = null,
+  paintMat: RegExp = /^material$/i,
 ): CarDressRefs {
   const refs: CarDressRefs = {
     paint: null, headLens: null, tail: null, brake: null, reverse: null,
@@ -82,17 +83,21 @@ export function dressCarModel(
     const mat = mesh.material as BABYLON.PBRMaterial | null;
     if (!mat) continue;
     const n = mat.name;
-    if (n.startsWith('material') && !n.includes('material_14')) {
+    if (paintMat.test(n) && n !== 'material_14' && !n.startsWith('material_14')) {
+      // body paint slot for this model (differs between the four GLBs)
       applyPaintTo(mat, scene, paint);
       refs.paint = mat;
+    } else if (n.startsWith('material') && !n.includes('material_14')) {
+      applyPaintTo(mat, scene, paint);
+      refs.paint = refs.paint ?? mat;
     } else if (n.includes('material_14')) {
       // this IS the visible wheel face in this GLB (a 0.28 m disc) — make it a
       // machined forged alloy rather than the flat black it shipped as, or the
       // whole car reads as riding on shadows
       const rim = makeRim(scene, `${tag}_face`, 'forged');
       rim.albedoColor = new BABYLON.Color3(0.50, 0.52, 0.56);
-      rim.metallic = 0.45;
-      rim.roughness = 0.40;
+      rim.metallic = 0.32;
+      rim.roughness = 0.36;
       mesh.material = rim;
     } else if (n.startsWith('Tire') || n.startsWith('Rubber')) {
       const r = makeRubber(scene, `${tag}_${n}`);

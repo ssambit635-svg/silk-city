@@ -312,9 +312,9 @@ export function makeRim(scene: BABYLON.Scene, suffix: string, kind: 'forged' | '
     // light diffusely. Keeping metallic below 1 and roughness ~0.35 stops the
     // wheel reading as a black hole when it faces away from the sun.
     mat.albedoColor = new BABYLON.Color3(0.60, 0.62, 0.66);
-    mat.metallic = 0.58;
-    mat.roughness = 0.34;
-    mat.environmentIntensity = 1.25;
+    mat.metallic = 0.38;
+    mat.roughness = 0.30;
+    mat.environmentIntensity = 1.15;
   } else {
     mat.albedoColor = new BABYLON.Color3(0.16, 0.16, 0.18);
     mat.metallic = 0.7;

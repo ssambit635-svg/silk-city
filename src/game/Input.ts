@@ -18,6 +18,7 @@ export class Input {
   onPhoto: (() => void) | null = null;
   onMusic: (() => void) | null = null;
   onWeather: (() => void) | null = null;
+  onQuality: (() => void) | null = null;
 
   /** free-look orbit state, driven by pointer drag */
   orbitDragging = false;
@@ -49,6 +50,7 @@ export class Input {
       if (e.code === 'KeyF') this.onPhoto?.();
       if (e.code === 'KeyM') this.onMusic?.();
       if (e.code === 'KeyT') this.onWeather?.();
+      if (e.code === 'KeyG') this.onQuality?.();
       if (e.code === 'Space') {
         const now = performance.now();
         if (now - this.lastSpaceDown < NITRO.doubleTapMs) {
@@ -69,11 +71,35 @@ export class Input {
       this.spaceHeld = false;
     });
     on(document, 'contextmenu', (e: Event) => e.preventDefault());
+    // touch: drag anywhere (except the touch pad) orbits the camera
+    on(window, 'touchstart', ((e: TouchEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && t.closest && t.closest('#touchui, button, a, input')) return;
+      if (e.touches.length !== 1) return;
+      this.orbitDragging = true;
+      this.orbitActive = true;
+      this.lastPointerX = e.touches[0].clientX;
+      this.lastPointerY = e.touches[0].clientY;
+    }) as (e: never) => void, { passive: true });
+    on(window, 'touchmove', ((e: TouchEvent) => {
+      if (!this.orbitDragging || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - this.lastPointerX;
+      const dy = e.touches[0].clientY - this.lastPointerY;
+      this.lastPointerX = e.touches[0].clientX;
+      this.lastPointerY = e.touches[0].clientY;
+      this.orbitYawDelta -= dx * 0.008;
+      this.orbitPitchDelta += dy * 0.005;
+      this.orbitActive = true;
+    }) as (e: never) => void, { passive: true });
+    on(window, 'touchend', (() => { this.orbitDragging = false; }) as (e: never) => void, { passive: true });
 
     // ---- free 360° mouse look -------------------------------------------
     // right mouse button OR middle button drags the camera around the car
     on(window, 'mousedown', ((e: MouseEvent) => {
-      if (e.button !== 2 && e.button !== 1) return;
+      // any button drags the free camera (left was reserved before, which is
+      // why the 360 camera felt missing). Ignore clicks on UI controls.
+      const t = e.target as HTMLElement | null;
+      if (t && t.closest && t.closest('button, a, input, .hud, .overlay')) return;
       this.orbitDragging = true;
       this.orbitActive = true;
       this.lastPointerX = e.clientX;
@@ -90,8 +116,8 @@ export class Input {
       this.orbitPitchDelta += dy * 0.004;
       this.orbitActive = true;
     }) as (e: never) => void);
-    on(window, 'mouseup', ((e: MouseEvent) => {
-      if (e.button === 2 || e.button === 1) this.orbitDragging = false;
+    on(window, 'mouseup', (() => {
+      this.orbitDragging = false;
     }) as (e: never) => void);
     on(window, 'wheel', ((e: WheelEvent) => {
       this.orbitZoom += Math.sign(e.deltaY) * 0.6;

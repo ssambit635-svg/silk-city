@@ -5,7 +5,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>HORIZON X — Grand Prix</title>
     <style>
-      html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#120d12; font-family: system-ui, -apple-system, sans-serif; }
+      :root {
+        /* design tokens — LibreCorsa palette (docs/design.md) */
+        --lc-surface: #CCFF00;
+        --lc-text-primary: #08090D;
+        --lc-text-secondary: #A1A9BA;
+        --lc-bg-dark: #3A4157;
+        --lc-bg-deeper: #1d2130;
+        --lc-text-light: #C5CBD8;
+        --lc-text-bright: #F5F7FA;
+        --lc-radius-sm: 4px;
+        --lc-radius-md: 5px;
+        --lc-radius-lg: 6px;
+        --lc-radius-xl: 8px;
+        --lc-space-2: 4px;
+        --lc-space-3: 6px;
+        --lc-space-4: 8px;
+        --lc-space-6: 12px;
+        --lc-space-8: 16px;
+        --lc-space-10: 20px;
+        --lc-space-11: 24px;
+        --lc-space-13: 32px;
+        --lc-shadow-sm: inset 0 0 0 1px #262b3d, inset 0 1px 0 0 rgba(245,247,250,.06);
+        --lc-ease: cubic-bezier(.2,.8,.2,1);
+      }
+      html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#08090D; font-family: system-ui, -apple-system, sans-serif; }
       #game { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; outline:none; }
       .hud { position:fixed; pointer-events:none; user-select:none; -webkit-user-select:none; color:#fff7ee; text-shadow:0 2px 12px rgba(0,0,0,.75); }
       #speedo { right:24px; bottom:20px; text-align:right; }
@@ -80,6 +104,70 @@
       #pausepanel p { margin:6px 0; font-size:13px; opacity:.85; }
       body.photo #speedo, body.photo #racebar, body.photo #hint, body.photo #tower, body.photo #minimap { display:none; }
       body.photo #game { cursor: grab; }
+
+      /* ---- vehicle selection (design tokens only) ---- */
+      #carselect {
+        align-items: center; justify-content: flex-end; gap: var(--lc-space-8);
+        padding-bottom: var(--lc-space-13);
+        background: linear-gradient(180deg, rgba(8,9,13,.10) 0%, rgba(8,9,13,.45) 46%, rgba(8,9,13,.88) 100%);
+      }
+      #carselect .cs-head { position: absolute; top: var(--lc-space-13); left: 0; right: 0; }
+      #carselect .cs-head { text-align: center; margin-bottom: var(--lc-space-6); }
+      #carselect .cs-kicker {
+        font-size: 11px; letter-spacing: 4px; color: var(--lc-surface); font-weight: 700;
+      }
+      #carselect .cs-title {
+        margin: var(--lc-space-2) 0; font-size: 28px; letter-spacing: 7px;
+        color: var(--lc-text-bright); font-weight: 800;
+      }
+      #carselect .cs-sub { font-size: 13px; color: var(--lc-text-secondary); letter-spacing: 1px; }
+      #carselect .cs-list {
+        display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr));
+        gap: var(--lc-space-6); max-width: 1080px; padding: 0 var(--lc-space-8);
+      }
+      #carselect .cs-card {
+        background: rgba(58,65,87,.55); border-radius: var(--lc-radius-lg);
+        box-shadow: var(--lc-shadow-sm); padding: var(--lc-space-8);
+        cursor: pointer; transition: transform .2s var(--lc-ease), background-color .15s var(--lc-ease),
+          box-shadow .15s var(--lc-ease), color .15s var(--lc-ease);
+        color: var(--lc-text-light); text-align: left; font: inherit;
+      }
+      #carselect .cs-card:hover { background: rgba(58,65,87,.85); transform: translateY(-2px); }
+      #carselect .cs-card:focus-visible {
+        outline: 2px solid var(--lc-surface); outline-offset: 2px;
+      }
+      #carselect .cs-card[aria-selected="true"] {
+        background: var(--lc-surface); color: var(--lc-text-primary);
+        box-shadow: 0 0 0 1px var(--lc-surface), 0 8px 30px rgba(204,255,0,.25);
+      }
+      #carselect .cs-name { font-size: 18px; font-weight: 700; letter-spacing: 2px; }
+      #carselect .cs-model { font-size: 11px; letter-spacing: 1px; opacity: .75; margin-top: var(--lc-space-2); }
+      #carselect .cs-stats { margin-top: var(--lc-space-6); display: grid; gap: var(--lc-space-3); }
+      #carselect .cs-stat { display: grid; grid-template-columns: 52px 1fr; gap: var(--lc-space-3);
+        align-items: center; font-size: 10px; letter-spacing: 1px; opacity: .85; }
+      #carselect .cs-bar { height: 4px; border-radius: var(--lc-radius-sm); background: rgba(197,203,216,.25); overflow: hidden; }
+      #carselect .cs-bar > i { display: block; height: 100%; background: currentColor; }
+      #carselect .cs-foot { display: flex; gap: var(--lc-space-6); margin-top: var(--lc-space-8); }
+      #carselect .cs-btn {
+        padding: var(--lc-space-5) var(--lc-space-11); border: 0; border-radius: var(--lc-radius-lg);
+        background: rgba(197,203,216,.16); color: var(--lc-text-bright); font-weight: 700;
+        letter-spacing: 2px; font-size: 13px; cursor: pointer; font-family: inherit;
+        transition: background-color .15s var(--lc-ease), color .15s var(--lc-ease), transform .2s var(--lc-ease);
+      }
+      #carselect .cs-btn:hover { background: rgba(197,203,216,.28); }
+      #carselect .cs-btn:focus-visible { outline: 2px solid var(--lc-surface); outline-offset: 2px; }
+      #carselect .cs-btn:disabled { opacity: .4; cursor: default; }
+      #carselect .cs-primary { background: var(--lc-surface); color: var(--lc-text-primary); }
+      #carselect .cs-primary:hover { background: #d9ff33; }
+      #carselect .cs-hint { margin-top: var(--lc-space-6); font-size: 11px; color: var(--lc-text-secondary); letter-spacing: 1px; }
+      #carselect kbd {
+        background: rgba(197,203,216,.18); border-radius: var(--lc-radius-sm);
+        padding: var(--lc-space-1, 2px) var(--lc-space-2); font-family: inherit; font-size: 10px;
+      }
+      @media (max-width: 880px) {
+        #carselect .cs-list { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
+        #carselect .cs-title { font-size: 20px; letter-spacing: 4px; }
+      }
     </style>
   </head>
   <body>
@@ -122,6 +210,20 @@
       <div class="tbtn" id="t-hand">DRIFT</div>
       <div class="tbtn" id="t-cam">CAM</div>
       <div class="tbtn" id="t-nitro">NITRO</div>
+    </div>
+
+    <div id="carselect" class="overlay hidden">
+      <div class="cs-head">
+        <div class="cs-kicker">GARAGE</div>
+        <h2 class="cs-title">CHOOSE YOUR CAR</h2>
+        <div class="cs-sub">Four machines · four powertrains · one 2.8 km circuit</div>
+      </div>
+      <div class="cs-list" id="cs-list" role="listbox" aria-label="Vehicle selection"></div>
+      <div class="cs-foot">
+        <button class="cs-btn" id="cs-back">BACK</button>
+        <button class="cs-btn cs-primary" id="cs-start">▶ &nbsp;START ENGINE</button>
+      </div>
+      <div class="cs-hint"><kbd>↑</kbd><kbd>↓</kbd> select · <kbd>Enter</kbd> start</div>
     </div>
 
     <div id="menuov" class="overlay">

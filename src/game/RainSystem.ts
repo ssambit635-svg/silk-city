@@ -111,18 +111,18 @@ export class RainSystem {
       ps.maxEmitBox = new BABYLON.Vector3(0.22, 0.12, 0.15);
       ps.minLifeTime = 0.45;
       ps.maxLifeTime = 1.15;
-      ps.minSize = 0.35;
-      ps.maxSize = 1.1;
+      ps.minSize = 0.18;
+      ps.maxSize = 0.55;
       ps.emitRate = 0;
       ps.direction1 = new BABYLON.Vector3(-0.7, 0.7, -3.2);
       ps.direction2 = new BABYLON.Vector3(0.7, 2.1, -1.1);
       ps.minEmitPower = 1.4;
       ps.maxEmitPower = 4.2;
       ps.gravity = new BABYLON.Vector3(0, -3.4, 0);
-      ps.addSizeGradient(0, 0.3);
-      ps.addSizeGradient(1, 1.6);
-      ps.color1 = new BABYLON.Color4(0.72, 0.78, 0.86, 0.4);
-      ps.color2 = new BABYLON.Color4(0.60, 0.66, 0.76, 0.3);
+      ps.addSizeGradient(0, 0.25);
+      ps.addSizeGradient(1, 1.15);
+      ps.color1 = new BABYLON.Color4(0.66, 0.72, 0.80, 0.22);
+      ps.color2 = new BABYLON.Color4(0.55, 0.61, 0.70, 0.16);
       ps.colorDead = new BABYLON.Color4(0.5, 0.55, 0.62, 0);
       ps.start();
       return ps;
@@ -226,12 +226,12 @@ export class RainSystem {
     this.mist.setEnabled(wet > 0.05);
     if (wet > 0.05) {
       this.mist.position.set(cam.camPos.x, 0.16, cam.camPos.z);
-      this.mistMat.alpha = Math.min(0.14, wet * 0.13);
+      this.mistMat.alpha = Math.min(0.07, wet * 0.06);
     }
 
     // tyre spray anchored behind the rear axle, thrown backwards
     const speed01 = Math.min(1, Math.abs(carSpeed) / 55);
-    const sprayRate = wet * speed01 * 620;
+    const sprayRate = wet * speed01 * 300;
     for (const [ps, side] of [[this.sprayL, -1], [this.sprayR, 1]] as const) {
       const e = ps.emitter as BABYLON.Vector3;
       e.set(

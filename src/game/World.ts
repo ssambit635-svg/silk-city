@@ -624,6 +624,9 @@ export class World {
   }
 
   /* ------------------------------------------------------------ scenery */
+  /** tree instances are exposed so the wind layer can animate them */
+  treeInstances: BABYLON.InstancedMesh[] = [];
+
   private buildScenery() {
     const scene = this.scene;
     const rng = World.rng(1337);
@@ -674,6 +677,7 @@ export class World {
       l.position.set(p.x, 6.6 * p.sc, p.z);
       l.scaling.set(p.sc * 1.1, p.sc * 1.3, p.sc * 1.1);
       l.isPickable = false;
+      this.treeInstances.push(l);
     });
     trunk.setEnabled(false);
     leaf.setEnabled(false);

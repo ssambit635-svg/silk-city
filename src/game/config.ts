@@ -119,6 +119,8 @@ export const CAMERA = {
   orbitIdleDelay: 2.2,
   lerp: 7.0,
   fov: 62,
+  /** reference top speed used to normalise speed01 for FOV/shake (m/s) */
+  maxSpeedRef: 70,
   /** FOV at top speed — the road rushes past much harder */
   fovMax: 82,
   fovLerp: 3.2,
@@ -127,3 +129,34 @@ export const CAMERA = {
   /** subtle speed rumble (camera shake amplitude at top speed) */
   speedShake: 0.12,
 };
+
+
+/**
+ * Selectable player cars. Each entry pairs a GLB in `public/models` with the
+ * powertrain profile used by the engine synthesiser and the paint name from
+ * CarMaterials.CAR_PAINTS.
+ */
+export const CARS: {
+  key: string; label: string; sub: string; model: string;
+  powertrain: 'stingray' | 'carx' | 'polestar' | 'bugatti';
+  paint: 'red' | 'blue' | 'green' | 'amber' | 'white' | 'violet' | 'silver' | 'cyan';
+  stats: [number, number, number]; // 0..1 power / grip / weight-worth
+  paintMat: RegExp;
+}[] = [
+  {
+    key: 'stingray', label: 'STINGRAY', sub: '6.2 L V8 · RWD', model: '/models/corvette.glb',
+    powertrain: 'stingray', paint: 'red', stats: [0.78, 0.72, 0.64], paintMat: /^material$/i,
+  },
+  {
+    key: 'carx', label: 'CAR-X 20', sub: '2.0 L I4 TURBO', model: '/models/carx.glb',
+    powertrain: 'carx', paint: 'cyan', stats: [0.66, 0.82, 0.86], paintMat: /Car_90894881/i,
+  },
+  {
+    key: 'polestar', label: 'POLESTAR ONE K', sub: '2.0 L I4 HYBRID', model: '/models/polestar.glb',
+    powertrain: 'polestar', paint: 'white', stats: [0.72, 0.7, 0.74], paintMat: /chassis_2|roofpart_1/i,
+  },
+  {
+    key: 'bugatti', label: 'ATLANTIC', sub: '8.0 L W16 QUAD-TURBO', model: '/models/bugatti.glb',
+    powertrain: 'bugatti', paint: 'blue', stats: [0.97, 0.68, 0.52], paintMat: /Paint_Material/i,
+  },
+];

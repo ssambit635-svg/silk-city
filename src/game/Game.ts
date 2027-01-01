@@ -1,5 +1,6 @@
 import * as BABYLON from '@babylonjs/core';
-import { CAMERA, RACE, TRACK, CAR, NITRO, FEEL, RIVALS } from './config';
+import { CAMERA, RACE, TRACK, CAR, NITRO, FEEL, RIVALS, CARS } from './config';
+import { CarSelect, type CarEntry } from './CarSelect';
 import { World } from './World';
 import { Vehicle } from './Vehicle';
 import { Opponents } from './Opponents';
@@ -8,6 +9,9 @@ import { HUD } from './HUD';
 import { AudioSys } from './Audio';
 import { AudioEngine, POWERTRAINS, gearState } from './AudioEngine';
 import { RainSystem } from './RainSystem';
+import { PostFx, QUALITY, QUALITY_ORDER, type QualityKey } from './PostFx';
+import { CinematicCamera, CAM_ORDER, makeCameraRig, type CamMode } from './Cameras';
+import { Scenery } from './Scenery';
 import { registerBuiltInLoaders } from '@babylonjs/loaders/dynamic';
 import { Atmosphere, WEATHER } from './Atmosphere';
 import type { WeatherKey } from './Atmosphere';
@@ -19,7 +23,6 @@ import { Minimap } from './Minimap';
  * Flat F1-style track, real Corvette GLB car, 5 AI opponents, 3-lap race.
  */
 
-type CamMode = 'chase' | 'hood' | 'far' | 'orbit';
 
 export class Game {
   private engine: BABYLON.Engine;
@@ -36,6 +39,12 @@ export class Game {
   private audioGear = 0;
   private started = false;
   private camMode: CamMode = 'chase';
+  private postFx: PostFx | null = null;
+  private sceneScenery: Scenery | null = null;
+  private quality: QualityKey = 'ultra';
+  private camRig: CinematicCamera | null = null;
+  private garage: CarSelect | null = null;
+  private railMode = false;
   private camPos = new BABYLON.Vector3(-400, 8, 70);
   private debugOn = false;
   private debugAcc = 0;
@@ -128,6 +137,34 @@ export class Game {
       console.warn('[horizon-x] rain system unavailable:', err);
     }
 
+    // Phase 4: cinematic post stack (motion blur, DOF, grain, CA, presets)
+    try {
+      this.postFx = new PostFx({ scene: this.scene, camera: this.camera, pipeline, shadowGen: sg0 }, this.quality);
+    } catch (err) {
+      console.warn('[horizon-x] post fx unavailable:', err);
+    }
+
+    // Phase 4: cinematic camera rig. It drives the *existing* camera object so
+    // every reference already handed out (atmosphere, rain, post fx) stays
+    // valid; the rig just owns the maths.
+    try {
+      this.camRig = makeCameraRig(this.scene, this.camera);
+      this.camRig.setMode(this.camMode);
+    } catch (err) {
+      console.warn('[horizon-x] camera rig unavailable:', err);
+    }
+
+    // Phase 4: wind, clouds, streetlights, skyline, dust
+    try {
+      this.sceneScenery = new Scenery(
+        { scene: this.scene, track: this.world.track, wallOffset: this.world.wallOffset },
+        this.world.treeInstances,
+      );
+      this.sceneScenery.setDarkness(0.5);
+    } catch (err) {
+      console.warn('[horizon-x] scenery layer unavailable:', err);
+    }
+
     // contact shading: soft ambient occlusion grounds the car, kerbs and barriers.
     // Built ONCE and never disposed: disposing an SSAO2 pipeline nulls its post
     // processes while the render effect still lists them, so the next frame
@@ -161,7 +198,8 @@ export class Game {
     });
     void this.opponents.loadModels(this.scene);
 
-    this.buildSpeedLines();
+    // (the old camera-parented speed-line quad is replaced by a real motion
+    //  blur pass + speed-driven FOV in PostFx / CinematicCamera)
     this.effects = new Effects(this.scene);
     this.minimap = new Minimap('minimap', this.world.track);
 
@@ -181,6 +219,7 @@ export class Game {
     this.input.onPause = () => this.togglePause();
     this.input.onPhoto = () => this.togglePhoto();
     this.input.onWeather = () => this.cycleWeather();
+    this.input.onQuality = () => this.cycleQuality();
     this.input.onMusic = () => {
       const on = this.audio.toggleMusic();
       this.hud.message(on ? 'MUSIC ON' : 'MUSIC OFF', 0.9);
@@ -190,7 +229,14 @@ export class Game {
       if (!this.debugOn) this.hud.setDebug(null);
     };
 
-    document.getElementById('btn-start')?.addEventListener('click', () => this.start());
+    // vehicle selection ("garage"): the menu hands off to it, picking a card
+    // swaps the player's GLB + paint + powertrain, then start begins the race
+    this.garage = new CarSelect(
+      (c) => this.applyCar(c),
+      () => this.closeGarage(),
+      () => this.startFromGarage(),
+    );
+    document.getElementById('btn-start')?.addEventListener('click', () => this.openGarage());
 
     this.engine.runRenderLoop(() => {
       if (this.disposed) return;
@@ -209,6 +255,15 @@ export class Game {
       }
     });
     window.addEventListener('resize', () => this.engine.resize());
+
+    // ---- performance ------------------------------------------------------
+    // Nothing on screen uses hover picking, and once the world + cars are
+    // built almost every material is static. Blocking the dirty checks keeps
+    // the per-frame CPU cost of 400+ materials down; we unblock around weather
+    // switches (freezeMaterials(false)) so presets can still change them.
+    this.scene.skipPointerMovePicking = true;
+    this.scene.blockMaterialDirtyMechanism = false;
+    this.engine.setHardwareScalingLevel(1);
   }
 
   /** per-car engine synthesis: rpm, gear shifts, induction, tyres, wind */
@@ -317,6 +372,47 @@ export class Game {
     this.hud.message('BACK ON THE GRID', 1.4);
   }
 
+  /** open the garage from the title menu */
+  private openGarage() {
+    if (!this.garage) return;
+    this.audio.unlock();
+    this.hud.showMenu(false);
+    this.garage.show();
+    // showroom framing: orbit the grid so the car fills the screen
+    this.camMode = 'free';
+    this.applyCamMode();
+    this.railMode = true;
+  }
+
+  private closeGarage() {
+    this.garage?.hide();
+    this.railMode = false;
+    this.hud.showMenu(true);
+  }
+
+  private startFromGarage() {
+    this.garage?.hide();
+    this.railMode = false;
+    this.camMode = 'chase';
+    this.applyCamMode();
+    this.start();
+  }
+
+  /** load the selected car into the player slot */
+  private applyCar(c: CarEntry) {
+    this.engineAudio.setProfile(POWERTRAINS[c.powertrain]);
+    if (this.car.carModel === c.model) {
+      // same GLB, maybe a different paint: just recolour
+      if (this.car.carPaint !== c.paint) {
+        this.car.carPaint = c.paint;
+        this.car.setModel(c.model, c.paint, c.paintMat);
+      }
+    } else {
+      this.car.setModel(c.model, c.paint, c.paintMat);
+    }
+    this.hud.message(`${c.label} · ${c.sub}`, 1.6);
+  }
+
   private start() {
     this.audio.unlock();
     this.engineAudio.ensure();
@@ -329,19 +425,28 @@ export class Game {
   }
 
   private cycleCamera() {
-    const order: CamMode[] = ['chase', 'orbit', 'far', 'hood'];
-    const i = order.indexOf(this.camMode);
-    this.camMode = order[(i + 1) % order.length];
-    if (this.camMode === 'orbit') {
-      // start the orbit looking at the car from behind, slightly high
+    const i = CAM_ORDER.indexOf(this.camMode as (typeof CAM_ORDER)[number]);
+    this.camMode = CAM_ORDER[(i + 1) % CAM_ORDER.length];
+    this.applyCamMode();
+  }
+
+  /** push the current mode into the camera rig (also resets orbit framing) */
+  private applyCamMode() {
+    const rig = this.camRig;
+    if (rig) {
+      rig.setMode(this.camMode, {
+        pos: this.car.pos, forward: this.car.forward(), speed: this.car.speed,
+        boosting: this.car.boostAmount, drifting: this.car.drifting, offTrack: this.car.offTrack,
+        yaw: this.car.yaw,
+      });
+    } else if (this.camMode === 'free') {
       this.orbitYaw = this.car.yaw + Math.PI;
       this.orbitPitch = 0.16;
       this.orbitDist = CAMERA.orbitDist;
       this.orbitIdle = 0;
-      this.hud.message('360 CAM · DRAG TO ORBIT', 1.8);
-    } else {
-      this.hud.message(`CAMERA: ${this.camMode.toUpperCase()}`, 1.1);
     }
+    if (this.camMode === 'free') this.hud.message('FREE CAM · DRAG ANYWHERE TO ORBIT', 1.9);
+    else this.hud.message(`CAMERA: ${this.camMode.toUpperCase()}`, 1.1);
   }
 
   private togglePause() {
@@ -356,11 +461,14 @@ export class Game {
   /** switch weather preset at runtime (key: 1..5) */
   setWeather(key: WeatherKey) {
     if (!this.atmo) return;
+    // presets rewrite material properties, so let the dirty checks run again
+    this.scene.blockMaterialDirtyMechanism = false;
     this.weather = key;
     this.atmo.apply(key);
     const p = WEATHER[key];
     this.world.setSurfaceWeather(p.precipitation, p.precipRate);
     this.applyWetness();
+    this.sceneScenery?.setDarkness(Math.max(0, Math.min(1, 1 - p.sunIntensity / 3.4)));
     this.hud.message(p.label, 1.4);
   }
 
@@ -369,11 +477,19 @@ export class Game {
     const p = WEATHER[this.weather];
     const wet = p.precipitation === 'rain' ? 1 : p.precipitation === 'snow' ? 0.1 : p.key === 'overcast' ? 0.18 : 0;
     this.rainSys?.setWetness(wet);
-    this.car.setWetness(wet);
+    this.car?.setWetness(wet);
     // darker presets need stronger lamps; dense fog makes the beams visible
     const darkness = Math.max(0, Math.min(1, 1 - p.sunIntensity / 3.4));
     const fog = p.fogDensity;
     if (this.car.lights) this.car.lights.setEnvironment(Math.max(darkness, wet * 0.6), fog + wet * 0.004);
+  }
+
+  /** cycle graphics preset: cinematic -> ultra -> high -> balanced */
+  cycleQuality() {
+    const i = QUALITY_ORDER.indexOf(this.quality);
+    this.quality = QUALITY_ORDER[(i + 1) % QUALITY_ORDER.length];
+    this.postFx?.applyQuality(this.quality);
+    this.hud.message(`GRAPHICS: ${QUALITY[this.quality].label}`, 1.4);
   }
 
   private cycleWeather() {
@@ -388,14 +504,22 @@ export class Game {
     this.hud.message(this.photoMode ? 'PHOTO MODE · DRAG TO ORBIT' : 'RACE CAM', 1.4);
     document.body.classList.toggle('photo', this.photoMode);
     if (this.photoMode) {
-      // photo mode orbits around the car, frozen in time like the 360 cam
-      this.camMode = 'orbit';
+      // photo mode orbits around the car, frozen in time, with depth of field
+      this.camMode = 'free';
       this.orbitYaw = this.car.yaw + Math.PI;
       this.orbitPitch = 0.14;
       this.orbitDist = FEEL.photoDist;
       this.orbitIdle = 0;
+      this.camRig?.setMode('free', {
+        pos: this.car.pos, forward: this.car.forward(), speed: 0, boosting: 0,
+        drifting: false, offTrack: false, yaw: this.car.yaw,
+      });
+      this.postFx?.setDof(true, FEEL.photoDist, 2.2);
+      this.hud.message('PHOTO MODE · DRAG TO ORBIT · DOF ON', 1.6);
     } else {
       this.camMode = 'chase';
+      this.applyCamMode();
+      this.postFx?.setDof(false);
     }
   }
 
@@ -558,6 +682,11 @@ export class Game {
     this.atmo?.update(dt, this.camera.position);
     this.updateSpeedFx(dt);
 
+    // ---- Phase 4: cinematic post + environmental animation --------------
+    const speed01 = Math.min(1, Math.abs(this.car.speed) / CAMERA.maxSpeedRef);
+    this.postFx?.update(dt, speed01, this.car.boostAmount, this.photoMode || this.camMode === 'replay');
+    this.sceneScenery?.update(dt, this.car.pos, this.car.speed);
+
     // ---- Phase 3: rain layers + car-specific audio ----------------------
     this.car.updateRain(dt);
     this.rainSys?.update(dt, this.car.pos, this.car.forward(), this.car.speed, {
@@ -636,63 +765,34 @@ export class Game {
 
   private updateCamera(dt: number) {
     const car = this.car;
-    const fwd = car.forward();
     this.shake = Math.max(0, this.shake - dt * 1.8);
-    // subtle high-speed rumble so the road feels fast
+    if (this.camRig) {
+      // CinematicCamera owns damping, FOV, shake and collision avoidance
+      const orb = this.input.takeOrbit();
+      if (Math.abs(orb.yaw) > 0 || Math.abs(orb.pitch) > 0 || Math.abs(orb.zoom) > 0) {
+        this.camRig.dragOrbit(orb.yaw, orb.pitch, orb.zoom);
+      }
+      if (this.input.orbitDragging) this.camRig.orbitIdle = 0;
+      else if (this.camRig.mode === 'free') this.camRig.orbitIdle += dt;
+      this.camRig.addShake(this.shake);
+      this.camRig.update(dt, {
+        pos: car.pos, forward: car.forward(), speed: car.speed,
+        boosting: car.boostAmount, drifting: car.drifting, offTrack: car.offTrack, yaw: car.yaw,
+      }, this.photoMode || this.camMode === 'replay');
+      this.fovNow = this.camRig.fovDegrees;
+      this.camPos.copyFrom(this.camera.position);
+      return;
+    }
+    // (fallback path kept for the very first frames before the rig exists)
+    const fwd = car.forward();
     const speed01 = Math.min(1, Math.abs(car.speed) / CAR.maxSpeed);
-    const rumble = CAMERA.speedShake * speed01 * speed01 + this.car.boostAmount * 0.22;
-    const totalShake = this.shake + rumble;
-    const shX = totalShake > 0.01 ? (Math.random() - 0.5) * totalShake * 0.45 : 0;
-    const shY = totalShake > 0.01 ? (Math.random() - 0.5) * totalShake * 0.35 : 0;
-
-    // speed / nitro FOV kick — the main "speed sensation" cue
     const targetFov = BABYLON.Scalar.Lerp(CAMERA.fov, CAMERA.fovMax, speed01) + this.car.boostAmount * NITRO.fovKick;
     this.fovNow = BABYLON.Scalar.Lerp(this.fovNow, targetFov, Math.min(1, dt * CAMERA.fovLerp));
     this.camera.fov = this.fovNow * (Math.PI / 180);
-
     const lookAt = car.pos.add(new BABYLON.Vector3(0, 1.05, 0));
-
-    // ---- 360 free orbit camera -----------------------------------------
-    if (this.camMode === 'orbit') {
-      const orb = this.input.takeOrbit();
-      const dragging = Math.abs(orb.yaw) > 0 || Math.abs(orb.pitch) > 0 || Math.abs(orb.zoom) > 0 || this.input.orbitDragging;
-      if (dragging) {
-        this.orbitYaw += orb.yaw;
-        this.orbitPitch = Math.max(-0.35, Math.min(1.15, this.orbitPitch + orb.pitch));
-        this.orbitDist = Math.max(CAMERA.orbitMinDist, Math.min(CAMERA.orbitMaxDist, this.orbitDist + orb.zoom));
-        this.orbitIdle = 0;
-      } else {
-        this.orbitIdle += dt;
-        // slow turntable when the player lets go
-        if (this.orbitIdle > CAMERA.orbitIdleDelay) this.orbitYaw += CAMERA.orbitAutoSpeed * dt;
-      }
-      const cy = Math.cos(this.orbitPitch);
-      const target = new BABYLON.Vector3(
-        car.pos.x + Math.sin(this.orbitYaw) * this.orbitDist * cy,
-        CAMERA.orbitHeight + Math.sin(this.orbitPitch) * this.orbitDist,
-        car.pos.z + Math.cos(this.orbitYaw) * this.orbitDist * cy,
-      );
-      const k = 1 - Math.exp(-9 * dt);
-      this.camPos = BABYLON.Vector3.Lerp(this.camPos, target, k);
-      this.camera.position.copyFrom(this.camPos).addInPlace(new BABYLON.Vector3(shX, shY, 0));
-      this.camera.setTarget(lookAt);
-      return;
-    }
-    // clear any pending orbit deltas so the chase cam doesn't lag behind
-    this.input.takeOrbit();
-
-    if (this.camMode === 'hood') {
-      const p = car.pos.add(fwd.scale(CAMERA.hoodForward)).add(new BABYLON.Vector3(shX, CAMERA.hoodHeight + shY, 0));
-      this.camera.position.copyFrom(p);
-      this.camera.setTarget(car.pos.add(fwd.scale(30)).add(new BABYLON.Vector3(0, 0.5, 0)));
-      return;
-    }
-    const far = this.camMode === 'far';
-    const dist = (far ? CAMERA.farDist : CAMERA.chaseDist) + speed01 * CAMERA.speedPullBack + this.car.boostAmount * 0.9;
-    const height = (far ? CAMERA.farHeight : CAMERA.chaseHeight) + this.car.boostAmount * 0.12;
-    const target = car.pos.subtract(fwd.scale(dist)).add(new BABYLON.Vector3(shX, height + shY, 0));
-    const k = 1 - Math.exp(-CAMERA.lerp * dt);
-    this.camPos = BABYLON.Vector3.Lerp(this.camPos, target, k);
+    const dist = CAMERA.chaseDist + speed01 * CAMERA.speedPullBack;
+    const target = car.pos.subtract(fwd.scale(dist)).add(new BABYLON.Vector3(0, CAMERA.chaseHeight, 0));
+    this.camPos = BABYLON.Vector3.Lerp(this.camPos, target, 1 - Math.exp(-CAMERA.lerp * dt));
     this.camera.position.copyFrom(this.camPos);
     this.camera.setTarget(lookAt);
   }
