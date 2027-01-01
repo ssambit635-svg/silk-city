@@ -77,6 +77,22 @@ Live comparison page: `/audio.html`.
 suspension travel, steering, wheel spin and rotor heat glow, all on the visual
 hierarchy so the physics is untouched.
 
+## Cinematic presentation (Phase 4)
+
+- **Cameras** (`Cameras.ts`) — chase / **free 360°** / far / hood / replay.
+  Drag *anywhere* with the mouse or touch to orbit, wheel to zoom. Damped
+  follow, speed FOV 62°→82°, nitro FOV kick, speed + surface shake, boom
+  collision avoidance.
+- **Post** (`PostFx.ts`) — clamped motion blur, depth of field in photo mode,
+  film grain, chromatic aberration, MSAA/FXAA, ACES. Press **G** to cycle
+  Cinematic → Ultra → High → Balanced.
+- **Environment** (`Scenery.ts`) — wind-swayed trees, drifting cloud sprites,
+  streetlights that switch on as the preset darkens, distant skyline, speed dust.
+- **Garage** (`CarSelect.ts`) — pick between the four cars; each has its own
+  powertrain and paint. `↑↓` select, `Enter` start.
+
+Screenshots: `docs/screenshots/phase4/`. QA report: `docs/phase4-report.md`.
+
 ## Presentation features
 
 - **Environment reflections** — a procedural sunset cubemap (generated on a canvas, converted with Babylon's panorama tool) drives `scene.environmentTexture`, so the Corvette's clear-coat paint, chrome and glass pick up real sky reflections.
