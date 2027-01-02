@@ -1,4 +1,6 @@
+import * as BABYLON from '@babylonjs/core';
 import { CAR, TRACK, RACE, NITRO, CAMERA } from '../src/game/config';
+import { CinematicCamera } from '../src/game/Cameras';
 import { Track } from '../src/game/Track';
 
 let failures = 0;
@@ -61,4 +63,54 @@ check('aero drag lets the car reach near its cap', (CAR.engineForce / CAR.mass) 
   `engine ${(CAR.engineForce / CAR.mass).toFixed(1)} vs drag ${(CAR.dragA * CAR.maxSpeed * CAR.maxSpeed).toFixed(1)} m/s^2`);
 
 console.log(failures === 0 ? `physics: ALL PASS (${passes})` : `physics: ${failures} FAILURE(S)`);
+
+// --- main-camera mouse look -------------------------------------------------
+// The player's own camera (chase / far / hood) must turn when the mouse moves,
+// swing the camera around the car, and recentre when the mouse goes quiet.
+{
+  const engine = new BABYLON.NullEngine();
+  const scene = new BABYLON.Scene(engine);
+  const cam = new BABYLON.FreeCamera('test', new BABYLON.Vector3(0, 4, -8), scene);
+  const rig = new CinematicCamera(scene, cam);
+  const target = {
+    pos: new BABYLON.Vector3(0, 0, 0),
+    forward: new BABYLON.Vector3(0, 0, 1),
+    speed: 20, boosting: 0, drifting: false, offTrack: false, yaw: 0,
+  };
+  const step = (frames: number) => { for (let i = 0; i < frames; i++) rig.update(1 / 60, target, false); };
+  const bearing = () => Math.atan2(cam.position.x, cam.position.z);
+  const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+  rig.setMode('chase');
+  step(120);
+  const rest = bearing();
+  rig.dragOrbit(1.5, 0, 0);
+  step(30);
+  check('mouse look turns the main chase camera', Math.abs(rig.lookYaw - 1.5) < 1e-6 && Math.abs(wrap(bearing() - rest - 1.5)) < 0.15,
+    `yaw ${rig.lookYaw.toFixed(2)} rad, camera swung ${(((bearing() - rest) * 180) / Math.PI).toFixed(0)}°`);
+
+  const yRest = cam.position.y;
+  rig.dragOrbit(0, 0.6, 0);
+  step(30);
+  check('main camera looks up when the mouse goes up', cam.position.y > yRest + 0.5, `+${(cam.position.y - yRest).toFixed(1)} m`);
+
+  step(300); // 5 s of no mouse input
+  check('main camera recentres after the mouse stops', Math.abs(rig.lookYaw) < 0.01 && Math.abs(rig.lookPitch) < 0.01,
+    `yaw ${rig.lookYaw.toFixed(3)}, pitch ${rig.lookPitch.toFixed(3)}`);
+
+  rig.dragOrbit(1.2, 0.3, 0);
+  rig.setMode('hood');
+  check('switching camera drops the look offsets', rig.lookYaw === 0 && rig.lookPitch === 0);
+
+  rig.setMode('chase');
+  step(120);
+  const before = bearing();
+  rig.dragOrbit(-1.1, 0, 0);
+  step(30);
+  check('the mouse can also swing the camera to the other side', Math.abs(wrap(bearing() - before + 1.1)) < 0.15,
+    `${(((bearing() - before) * 180) / Math.PI).toFixed(0)}°`);
+}
+
+
+console.log(`\nphysics: ${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes})`);
 process.exit(failures === 0 ? 0 : 1);

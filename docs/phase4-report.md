@@ -10,6 +10,25 @@
 | Garage | `src/game/CarSelect.ts`, `index.html` | LibreCorsa-token vehicle selector. 4 cars × 4 powertrains. Keyboard `↑↓ Enter Esc`, `role="listbox"`. |
 | Design system | `docs/design-system.md` | Tokens lifted from the LibreCorsa docs palette. |
 
+### Main-camera mouse look
+
+The camera you drive with now responds to the mouse too — not just the 360 cam:
+
+* **drag with any mouse button in chase / far / hood** turns your head: the boom
+  swings around the car up to ±2.4 rad (±137°) yaw and −0.5…+0.78 rad pitch
+  (camera rises up to ~5 m above the car when looking "up").
+* **It recentres itself** ~1.4 s after the mouse stops, easing back with
+  `1-exp(-3.5·dt)`, so a quick glance never leaves you staring sideways.
+* Changing camera mode clears the offsets instantly.
+* In the 360 free cam the same drag orbits and the wheel zooms, as before.
+* Tested headlessly **and** in the unit suite (5 new assertions): the chase
+  camera bearing moved 1.50 rad for a 1.50 rad drag, returned to 0.000 rad
+  after idling, and `setMode('hood')` zeroed both offsets.
+
+`docs/screenshots/phase4/10-mouse-look-chase.png` — looking back at the car
+mid-race; `11-mouse-look-recentred.png` — the same car 12 s later, camera
+eased back behind it.
+
 ### Free camera — the thing you said was missing
 
 It existed but was bound to **right-mouse-drag only**, so it looked absent. Now:
@@ -34,7 +53,8 @@ Verified headlessly: left-button drag moved the orbit yaw 6.28 → 5.20 rad.
 ## Bugs found and fixed this phase
 
 1. **Motion blur was a full-frame smear.** Babylon's camera motion blur multiplies the view-matrix delta by `motionStrength`; with a large frame delta (headless/stuttering) it streaks everything. Clamped dt to 1/30 and capped `motionStrength` at 0.45 with a 0.35 gameplay gain. Now it only reads at the frame edges.
-2. **Free camera unreachable** — only right-drag. Fixed (above).
+2. **Free camera unreachable** — only right-drag. Fixed (above), and the
+   *main* camera now answers the mouse as well (see above).
 3. **Rain preset washed out** — exposure 1.3 + saturation 0.72 + heavy fog turned the frame grey. Re-graded: exposure 1.02, contrast 1.06, saturation 0.88, fog density 0.0038, darker fog colour. Now it reads as a real heavy-rain dusk with lit streetlights.
 4. **Constructor-order crash** — `applyWetness()` ran before `this.car` existed, aborting the rain system construction. Guarded.
 5. **Skyline too bright** — 190 white blocks looked like a wall; darkened albedo/emissive.

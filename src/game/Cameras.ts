@@ -41,12 +41,18 @@ export class CinematicCamera {
   orbitDist = CAMERA.orbitDist;
   orbitIdle = 0;
 
+  /** mouse-look offsets for the player camera (chase / far / hood) */
+  lookYaw = 0;
+  lookPitch = 0;
+  private lookIdle = 0;
+  /** how long the player can leave the camera alone before it recentres (s) */
+  lookHold = 1.4;
+
   /** damping state */
   private camPos = new BABYLON.Vector3();
   private fovNow = CAMERA.fov;
   private shake = 0;
   private shakeSeed = 0;
-  private lastMode: CamMode | null = null;
   private replayT = 0;
   private collisionLen = 1;
 
@@ -62,7 +68,6 @@ export class CinematicCamera {
 
   setMode(mode: CamMode, target?: CameraTarget) {
     this.mode = mode;
-    this.lastMode = mode;
     if (target && (mode === 'free' || mode === 'replay')) {
       this.orbitYaw = target.yaw + Math.PI;
       this.orbitPitch = 0.16;
@@ -70,15 +75,31 @@ export class CinematicCamera {
       this.orbitIdle = 0;
     }
     if (mode === 'replay') this.replayT = 0;
+    // switching camera drops any head-turn offsets straight away
+    this.lookYaw = 0;
+    this.lookPitch = 0;
+    this.lookIdle = 999;
   }
 
   /** called by the input layer while the user drags */
   dragOrbit(dyaw: number, dpitch: number, zoom: number) {
-    if (this.mode !== 'free' && this.mode !== 'replay') return;
-    this.orbitYaw += dyaw;
-    this.orbitPitch = Math.max(-0.35, Math.min(1.15, this.orbitPitch + dpitch));
-    this.orbitDist = Math.max(CAMERA.orbitMinDist, Math.min(CAMERA.orbitMaxDist, this.orbitDist + zoom));
-    this.orbitIdle = 0;
+    if (this.mode === 'free' || this.mode === 'replay') {
+      this.orbitYaw += dyaw;
+      this.orbitPitch = Math.max(-0.35, Math.min(1.15, this.orbitPitch + dpitch));
+      this.orbitDist = Math.max(CAMERA.orbitMinDist, Math.min(CAMERA.orbitMaxDist, this.orbitDist + zoom));
+      this.orbitIdle = 0;
+      return;
+    }
+    // main camera (chase / far / hood): moving the mouse turns your head —
+    // the camera orbits around the car and recentres when you let go
+    this.lookYaw = Math.max(-2.4, Math.min(2.4, this.lookYaw + dyaw));
+    this.lookPitch = Math.max(-0.5, Math.min(0.78, this.lookPitch + dpitch));
+    this.lookIdle = 0;
+  }
+
+  /** true while the player is looking around in the main camera */
+  get lookingAround(): boolean {
+    return Math.abs(this.lookYaw) > 0.002 || Math.abs(this.lookPitch) > 0.002;
   }
 
   get fovDegrees(): number { return this.fovNow; }
@@ -109,6 +130,14 @@ export class CinematicCamera {
     this.camera.fov = this.fovNow * (Math.PI / 180);
 
     const lookAt = t.pos.add(new BABYLON.Vector3(0, 1.05, 0));
+
+    // mouse-look recentres when the player stops moving the mouse
+    this.lookIdle += dt;
+    if (this.lookIdle > this.lookHold) {
+      const k = 1 - Math.exp(-3.5 * dt);
+      this.lookYaw += (0 - this.lookYaw) * k;
+      this.lookPitch += (0 - this.lookPitch) * k;
+    }
 
     if (this.mode === 'free' || this.mode === 'replay') {
       if (this.mode === 'replay') {
@@ -142,7 +171,13 @@ export class CinematicCamera {
       const k = 1 - Math.exp(-22 * dt);
       this.camPos = BABYLON.Vector3.Lerp(this.camPos, p, k);
       this.camera.position.copyFrom(this.camPos);
-      this.camera.setTarget(t.pos.add(t.forward.scale(30)).add(new BABYLON.Vector3(0, 0.5, 0)));
+      // look around from the cockpit: rotate the look target by the offsets
+      const yaw = Math.atan2(t.forward.x, t.forward.z) + this.lookYaw;
+      const pitch = -this.lookPitch * 0.6 + 0.02;
+      const lp = new BABYLON.Vector3(
+        Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch),
+      ).scale(30);
+      this.camera.setTarget(t.pos.add(lp).add(new BABYLON.Vector3(0, 0.9, 0)));
       return;
     }
 
@@ -150,8 +185,14 @@ export class CinematicCamera {
     const far = this.mode === 'far';
     const dist = (far ? CAMERA.farDist : CAMERA.chaseDist) + speed01 * CAMERA.speedPullBack + t.boosting * 0.9;
     const height = (far ? CAMERA.farHeight : CAMERA.chaseHeight) + t.boosting * 0.12;
-    const back = t.forward.scale(-dist);
-    const want = t.pos.add(back).add(new BABYLON.Vector3(0, height, 0));
+    // mouse-look: swing the boom around the car instead of pointing straight back
+    const boomYaw = Math.atan2(t.forward.x, t.forward.z) + Math.PI + this.lookYaw;
+    const horiz = dist * Math.cos(this.lookPitch * 0.8);
+    const want = new BABYLON.Vector3(
+      t.pos.x + Math.sin(boomYaw) * horiz,
+      t.pos.y + height + Math.sin(this.lookPitch * 0.8) * dist,
+      t.pos.z + Math.cos(boomYaw) * horiz,
+    );
 
     // collision avoidance: shorten the boom if the line from the car to the
     // camera hits geometry

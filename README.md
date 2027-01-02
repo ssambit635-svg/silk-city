@@ -113,7 +113,7 @@ Screenshots: `docs/screenshots/phase4/`. QA report: `docs/phase4-report.md`.
 | `Space` | Handbrake (drift) |
 | **double-tap `Space`** | **NITRO boost** (exhaust flames + FOV kick + speed lines) |
 | `C` | Camera: **chase → 360 orbit → far → hood** |
-| right-drag / wheel (in 360 cam) | Orbit around the car, zoom in/out (slow turntable when idle) |
+| **drag the mouse** (any camera) | Look around — the main camera swings around the car and recentres when you let go. Wheel zooms in the 360 cam (slow turntable when idle) |
 | `R` | Back to the grid |
 | `` ` `` | Debug overlay |
 
@@ -126,7 +126,7 @@ Touch controls appear automatically on touch devices.
 ```bash
 npm install
 npm run dev      # http://localhost:5173
-npm test         # track + physics checks (14 assertions)
+npm test         # track + physics + camera checks (26 assertions)
 npm run build    # type-check + production bundle
 ```
 
@@ -143,8 +143,12 @@ npm run build    # type-check + production bundle
 ## Cameras
 
 * **Chase** — close and low (5.6 m back, 2.05 m high) so the car fills the frame.
-* **360 orbit** — free camera that circles the car: right-drag (mouse) or drag
-  (touch) to orbit, wheel/pinch to zoom, slow auto-turntable when idle.
+* **Mouse look (chase / far / hood)** — move the mouse while dragging and the
+  camera you are actually driving with orbits the car (up to ±140° yaw, look up
+  / down), then eases back behind the car ~1.4 s after you stop moving.
+* **360 orbit** — free camera that circles the car: drag (mouse, any button) or
+  drag (touch) to orbit, wheel/pinch to zoom, slow auto-turntable when idle.
+  Dragging also avoids the camera boom clipping walls, grandstands and terrain.
 * **Far** — pulled-back broadcast view.
 * **Hood** — bumper cam.
 
