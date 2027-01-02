@@ -171,6 +171,8 @@ function dims(
 export interface CustomisationRefs {
   /** meshes created by the customisation layer, so a re-apply can clear them */
   created: BABYLON.AbstractMesh[];
+  /** materials created by the customisation layer (incl. decal textures) */
+  materials: BABYLON.Material[];
 }
 
 /**
@@ -193,6 +195,11 @@ export function applyCustomisation(
   /* ---- tear down whatever the last apply built ---- */
   for (const m of refs.created) m.dispose();
   refs.created = [];
+  for (const m of refs.materials) m.dispose();
+  refs.materials = [];
+
+  /** track a material this pass creates so the next pass can dispose it */
+  const own = <T extends BABYLON.Material>(m: T): T => { refs.materials.push(m); return m; };
 
   /* ---- paint: recolour the body material in place ---- */
   const paint = partOption('paint', custom.paint);
@@ -206,7 +213,7 @@ export function applyCustomisation(
     for (const mesh of spin.getChildMeshes()) {
       const mat = mesh.material as BABYLON.PBRMaterial | null;
       if (!mat || !mat.name.startsWith('carRim')) continue;
-      const rim = makeRim(scene, `custom_${finish.key}`, rimKind === 'dark' ? 'dark' : 'forged');
+      const rim = own(makeRim(scene, `custom_${finish.key}`, rimKind === 'dark' ? 'dark' : 'forged'));
       if (finish.key === 'gold') {
         rim.albedoColor = new BABYLON.Color3(0.78, 0.56, 0.16);
         rim.metallic = 0.9;
@@ -238,9 +245,9 @@ export function applyCustomisation(
   const bottomY = box.min.y;
   const bodyLen = noseZ - tailZ;
 
-  const carbon = makeCarbon(scene, 'custom_carbon');
-  const chrome = makeChrome(scene, 'custom_chrome');
-  const trimMat = new BABYLON.PBRMaterial('custom_trim', scene);
+  const carbon = own(makeCarbon(scene, 'custom_carbon'));
+  const chrome = own(makeChrome(scene, 'custom_chrome'));
+  const trimMat = own(new BABYLON.PBRMaterial('custom_trim', scene));
   trimMat.albedoColor = new BABYLON.Color3(0.035, 0.035, 0.04);
   trimMat.metallic = 0.4;
   trimMat.roughness = 0.55;
@@ -321,10 +328,11 @@ export function applyCustomisation(
     const spread = ex.key === 'quad' ? [0.62, 0.42, -0.42, -0.62] : [0.52, -0.52];
     for (let i = 0; i < count; i++) {
       const p = BABYLON.MeshBuilder.CreateCylinder('customExhaust', {
-        diameter: pipeR * 2, height: 0.5, tessellation: 18,
+        diameter: pipeR * 2, height: 0.3, tessellation: 18,
       }, scene);
       p.rotation.x = Math.PI / 2;
-      p.position.set(halfWid * spread[i] * 0.92, bottomY + 0.26, tailZ - 0.04);
+      // sit flush in the diffuser instead of poking out past the bumper
+      p.position.set(halfWid * spread[i] * 0.92, bottomY + 0.26, tailZ + 0.06);
       p.material = mat;
       p.parent = bodyRoot;
       p.isPickable = false;
@@ -335,7 +343,7 @@ export function applyCustomisation(
   /* ---- interior: dash + seat shells readable through the glass ---- */
   const inter = partOption('interior', custom.interior);
   if (inter.key !== 'stock') {
-    const leather = new BABYLON.PBRMaterial('customLeather', scene);
+    const leather = own(new BABYLON.PBRMaterial('customLeather', scene));
     if (inter.key === 'leather') {
       leather.albedoColor = new BABYLON.Color3(0.16, 0.09, 0.06);
       leather.roughness = 0.62;
@@ -392,7 +400,7 @@ export function applyCustomisation(
   const decal = partOption('decal', custom.decal);
   if (decal.key !== 'none') {
     const tex = decalTexture(scene, decal.key, paintName);
-    const decalMat = new BABYLON.PBRMaterial('customDecal', scene);
+    const decalMat = own(new BABYLON.PBRMaterial('customDecal', scene));
     decalMat.albedoTexture = tex;
     decalMat.metallic = 0.2;
     decalMat.roughness = 0.32;

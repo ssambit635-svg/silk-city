@@ -190,6 +190,9 @@ export class Shell {
   private render() {
     if (!this.open) return;
     const p = this.bridge.profile;
+    // the save profile owns the active car — mirror it so the hero card can
+    // never show the previous car after a swap from anywhere in the game
+    this.selectedCar = p.activeCar();
     this.creditsEl.textContent = money(p.credits());
     const car = CARS.find((c) => c.key === this.selectedCar) ?? CARS[0];
     this.carNameEl.textContent = car.label;

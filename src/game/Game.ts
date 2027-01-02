@@ -525,6 +525,8 @@ export class Game {
         }
         this.applyCarFromStore();
         this.ensureShowroomSpot();
+        // the shell's hero card (name, specs, paint) follows the new car
+        this.shell?.refresh();
       },
       enterEvent: (ev) => this.enterEvent(ev),
       showroom: (on) => {
@@ -1111,7 +1113,8 @@ export class Game {
     if (Math.abs(orb.yaw) > 0 || Math.abs(orb.pitch) > 0 || Math.abs(orb.zoom) > 0) {
       this.uiOrbitYaw += orb.yaw;
       this.uiOrbitPitch = Math.max(0.02, Math.min(0.85, this.uiOrbitPitch + orb.pitch));
-      this.uiOrbitDist = Math.max(4.2, Math.min(14, this.uiOrbitDist + orb.zoom));
+      const near = this.car.length * 1.05, far = this.car.length * 3.1;
+      this.uiOrbitDist = Math.max(near, Math.min(far, this.uiOrbitDist + orb.zoom));
       this.uiOrbitIdle = 0;
     } else {
       this.uiOrbitIdle += dt;

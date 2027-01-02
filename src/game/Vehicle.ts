@@ -91,6 +91,9 @@ export class Vehicle {
 
   private static carContainers = new Map<string, Promise<BABYLON.AssetContainer>>();
 
+  /** bumped on every teardown so a slow in-flight load is thrown away */
+  private loadToken = 0;
+
   /** the Corvette GLB is shared by the player and the AI grid: load it once */
   static loadCarContainer(scene: BABYLON.Scene, urlOverride?: string): Promise<BABYLON.AssetContainer> {
     const url = urlOverride ?? (globalThis as { __CAR_MODEL_URL?: string }).__CAR_MODEL_URL ?? '/models/corvette.glb';
@@ -112,10 +115,17 @@ export class Vehicle {
   custom: Customisation = { ...DEFAULT_CUSTOM };
   /** physics multipliers produced by the fitted parts (1 = stock) */
   mods: PhysicsMods = { powerMul: 1, gripMul: 1, massMul: 1, dragMul: 1 };
-  private customRefs: CustomisationRefs = { created: [] };
+  private customRefs: CustomisationRefs = { created: [], materials: [] };
   private paintMats: BABYLON.PBRMaterial[] = [];
   /** the GLB bodywork only — the measuring stick for bolt-on parts */
   private fitMeshes: BABYLON.AbstractMesh[] = [];
+  /**
+   * Every single node/mesh/material created for the CURRENT model: the GLB
+   * instance, wheel rigs, lamp bars, aero, exhausts, brake hardware, custom
+   * parts. `teardownModel()` walks this list, so switching cars can never
+   * leave a bumper or a wing from the previous car behind.
+   */
+  private owned: { dispose: () => void }[] = [];
 
   constructor(scene: BABYLON.Scene) {
     this.root = new BABYLON.TransformNode('playerCar', scene);
@@ -129,14 +139,20 @@ export class Vehicle {
   }
 
   /** simple red wedge so the game is playable while the GLB streams in */
+  private fallbackRoot: BABYLON.TransformNode | null = null;
+
   private buildFallback(scene: BABYLON.Scene) {
+    this.disposeFallback();
+    const fb = new BABYLON.TransformNode('fallbackRoot', scene);
+    fb.parent = this.body;
+    this.fallbackRoot = fb;
     const m = BABYLON.MeshBuilder.CreateBox('fallbackCar', { width: 1.9, height: 0.9, depth: 4.5 }, scene);
     const mat = new BABYLON.StandardMaterial('fallbackCarMat', scene);
     mat.diffuseColor = new BABYLON.Color3(0.7, 0.06, 0.07);
     mat.specularColor = new BABYLON.Color3(0.8, 0.8, 0.8);
     m.material = mat;
     m.position.y = 0.7;
-    m.parent = this.body;
+    m.parent = fb;
     m.isPickable = false;
     // wheels so it reads as a car
     const tyre = new BABYLON.StandardMaterial('fbTyre', scene);
@@ -146,7 +162,7 @@ export class Vehicle {
       w.rotation.z = Math.PI / 2;
       w.position.set(x, 0.36, z);
       w.material = tyre;
-      w.parent = this.body;
+      w.parent = fb;
       w.isPickable = false;
     }
     this.fallback = m;
@@ -436,9 +452,23 @@ export class Vehicle {
     return tex;
   }
 
+  /** throw the placeholder wedge away once a real model is on the car */
+  private disposeFallback() {
+    if (!this.fallbackRoot) return;
+    for (const m of this.fallbackRoot.getChildMeshes(false)) {
+      try { (m.material as BABYLON.Material | null)?.dispose(); } catch { /* ignore */ }
+      try { m.dispose(); } catch { /* ignore */ }
+    }
+    try { this.fallbackRoot.dispose(); } catch { /* ignore */ }
+    this.fallbackRoot = null;
+  }
+
   async loadModel(scene: BABYLON.Scene): Promise<void> {
+    const token = this.loadToken;
     try {
       const container = await Vehicle.loadCarContainer(scene, this.carModel);
+      // the car was swapped again while this GLB was downloading — drop it
+      if (token !== this.loadToken) return;
       // instance a private copy — never re-parent nodes that belong to the container
       const cloned = container.instantiateModelsToScene((name) => `${name}_player`, true, { doNotInstantiate: true });
       const rootNode = cloned.rootNodes[0] as BABYLON.TransformNode;
@@ -446,6 +476,8 @@ export class Vehicle {
       rootNode.parent = this.body ?? this.root;
       rootNode.position.set(0, 0, 0);
       rootNode.rotation.set(0, 0, 0);
+      // remember this instance so a swap can dispose it
+      this.owned.push(rootNode);
 
       // rig wheels: spin node parented under the wheel's pivot
       const wheelNames: [string, boolean][] = [
@@ -456,6 +488,7 @@ export class Vehicle {
         if (!node) continue;
         const hub = node.position.clone();
         const spin = new BABYLON.TransformNode(`${name}_spin_player`, scene);
+        this.owned.push(spin);
         spin.parent = this.root;
         spin.position.copyFrom(hub);
         node.parent = spin;
@@ -478,12 +511,23 @@ export class Vehicle {
       // their spin rigs above, so rootNode no longer owns them
       const dress = dressCarModel(scene, this.root, this.carPaint, 'player', this.shadowGen, this.paintMatPattern);
       this.dress = dress;
+      // a real model is here — the placeholder wedge has done its job
+      this.disposeFallback();
+      // the lamp group + added meshes are individually tracked so a swap can
+      // dispose them even though they hang off `this.root`, not the GLB
+      for (const m of dress.addedMeshes) this.owned.push(m);
+      const lampGroup = this.root.getChildTransformNodes(false).find((n) => n.name === 'player_lamps');
+      if (lampGroup) this.owned.push(lampGroup);
       // every body-paint material on this model (recoloured live by customisation)
       this.fitMeshes = rootNode.getChildMeshes().slice();
       this.paintMats = rootNode.getChildMeshes()
         .map((m) => m.material as BABYLON.PBRMaterial | null)
-        .filter((m): m is BABYLON.PBRMaterial => !!m && (this.paintMatPattern.test(m.name)
-          || (m.name.startsWith('material') && !m.name.includes('material_14'))));
+        .filter((m): m is BABYLON.PBRMaterial => {
+          if (!m) return false;
+          const base = m.name.endsWith('_player') ? m.name.slice(0, -7) : m.name;
+          if (base.includes('material_14')) return false;
+          return this.paintMatPattern.test(base) || /^material(_\d+)?$/.test(base);
+        });
       for (const m of rootNode.getChildMeshes()) {
         m.isPickable = false;
         m.receiveShadows = true;
@@ -518,55 +562,115 @@ export class Vehicle {
       this.fallback = null;
       this.modelReady = true;
     } catch (err) {
-      console.error('[horizon-x] Corvette model failed to load, keeping fallback:', err);
+      console.error('[horizon-x] car model failed to load, keeping fallback:', err);
+      if (token === this.loadToken) this.buildFallback(scene);
     }
   }
 
   /**
-   * Swap the player's car model / paint at runtime (garage selection).
-   * Disposes the current visual and re-runs the loader.
+   * Swap the player's car model / paint at runtime (garage / dealership).
+   *
+   * This is the one path that changes the car. It always tears the previous
+   * model down completely first (GLB instance, wheel rigs, lamp bars, aero,
+   * brakes, bolt-on custom parts and any in-flight load), so two cars can
+   * never exist at the same time and nothing can be left floating where the
+   * old one used to be.
    */
   setModel(url: string, paint: CarPaintName, paintMat: RegExp) {
     const changedModel = url !== this.carModel;
     this.carModel = url;
-    this.carPaint = paint;
     this.paintMatPattern = paintMat;
+    // the car's saved customisation owns the colour; only fall back to the
+    // catalogue paint when this car has never been painted
+    const wantPaint = (this.custom?.paint ?? paint) as CarPaintName;
+    this.carPaint = wantPaint;
     if (!changedModel && this.dress?.paint) {
-      // same GLB: recolour the existing paint material in place
-      const scene = this.root.getScene ? this.root.getScene() : null;
-      if (scene && this.dress.paint) {
-        import('./CarMaterials').then(({ applyPaintTo }) => {
-          if (this.dress?.paint) applyPaintTo(this.dress.paint, scene, paint);
-        });
-      }
+      // same GLB: recolour in place (applyCustom does it synchronously)
+      this.applyCustom();
       return;
     }
-    // model swap: tear down the old visual and load the new one
+    // model swap: full teardown, then load the new one
     this.modelReady = false;
-    this.fitMeshes = [];
-    for (const w of this.wheels) w.spin.dispose();
-    this.wheels = [];
-    this.body?.getChildMeshes(false).forEach((m) => m.dispose());
-    this.detailRoot?.getChildMeshes(false).forEach((m) => m.dispose());
-    this.lights?.dispose();
-    this.lights = null;
-    this.suspension?.dispose();
-    this.suspension = null;
+    this.teardownModel();
     const scene = this.root.getScene ? this.root.getScene() : null;
     if (scene) {
       void this.loadModel(scene).then(() => {
-        if (this.lights === null && this.dress) {
-          // rebuild the rigs against the freshly loaded model
-          this.rebuildAfterSwap(scene);
-        }
+        if (this.modelReady) this.rebuildAfterSwap(scene);
       });
     }
+  }
+
+  /**
+   * Remove every node, mesh, material and light that belongs to the current
+   * model. Called before every model swap and by `dispose()`.
+   */
+  teardownModel() {
+    // invalidate any load that is still in flight
+    this.loadToken++;
+    // rigs that create their own lights/materials
+    try { this.lights?.dispose(); } catch { /* ignore */ }
+    this.lights = null;
+    try { this.suspension?.dispose(); } catch { /* ignore */ }
+    this.suspension = null;
+    try { this.carRain?.dispose?.(); } catch { /* ignore */ }
+    this.carRain = null;
+    // customisation parts
+    for (const m of this.customRefs.created) { try { m.dispose(); } catch { /* ignore */ } }
+    this.customRefs.created = [];
+    for (const m of this.customRefs.materials) { try { m.dispose(); } catch { /* ignore */ } }
+    this.customRefs.materials = [];
+    // everything else this model created (GLB instance, wheels, lamp bars, aero,
+    // exhausts, brake hardware, wheel dress meshes)
+    for (const o of this.owned) { try { o.dispose(); } catch { /* ignore */ } }
+    this.owned = [];
+    // anything still parented under the body / detail nodes
+    this.body?.getChildMeshes(false).forEach((m) => { try { m.dispose(); } catch { /* ignore */ } });
+    this.detailRoot?.getChildMeshes(false).forEach((m) => { try { m.dispose(); } catch { /* ignore */ } });
+    // orphaned descendants of the root (the lamp group lives there)
+    this.root.getChildMeshes(false)
+      .filter((m) => m !== this.body && m !== this.detailRoot)
+      .forEach((m) => { try { m.dispose(); } catch { /* ignore */ } });
+    for (const m of this.dress?.materials ?? []) { try { m.dispose(); } catch { /* ignore */ } }
+    this.wheels = [];
+    this.dress = null;
+    this.paintMats = [];
+    this.fitMeshes = [];
+    this.modelReady = false;
+    // dispose any stray transform nodes the model owned
+    for (const n of this.root.getChildTransformNodes(false)) {
+      if (n !== this.body && n !== this.detailRoot) { try { n.dispose(); } catch { /* ignore */ } }
+    }
+  }
+
+  /** number of nodes the current model owns — used by the tests */
+  get modelNodeCount(): number {
+    return this.root.getChildMeshes(false).length;
+  }
+
+  /** measured length of the car currently loaded (metres) */
+  get length(): number {
+    const b = this.dress?.bounds;
+    return b ? b.len : 4.5;
+  }
+
+  /** measured width of the car currently loaded (metres) */
+  get width(): number {
+    return (this.dress?.bounds?.halfWidth ?? 1.0) * 2;
+  }
+
+  /** dispose the player car entirely */
+  dispose() {
+    this.teardownModel();
+    try { this.root.dispose(); } catch { /* ignore */ }
   }
 
   private rebuildAfterSwap(scene: BABYLON.Scene) {
     const d = this.dress;
     if (!d) return;
     const bodyNode = this.body ?? this.root;
+    // 1. paint + bolt-on parts first: `this.custom` is the single source of
+    //    truth for paint, so the swapped car can never inherit the old colour
+    this.applyCustom();
     const susp = new CarSuspension(scene, bodyNode, d, 'player');
     susp.attach(bodyNode, this.shadowGen);
     this.suspension = susp;
@@ -577,6 +681,7 @@ export class Vehicle {
     const wet = this.carRain ? 1 : 0;
     this.carRain = new CarRain(scene, glassMat, d.paint);
     if (wet) this.carRain.setWetness(1);
+    this.modelReady = true;
   }
 
   /** fit a new customisation set — visual parts rebuild immediately */
