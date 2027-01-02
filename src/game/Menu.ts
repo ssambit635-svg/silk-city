@@ -430,40 +430,51 @@ export class Shell {
   /* ---- CAR COLLECTION -------------------------------------------------- */
   private renderCollection() {
     const p = this.bridge.profile;
+    const wins = p.wins();
+    const activeKey = p.activeCar();
     this.kicker.textContent = 'CAR COLLECTION';
     this.title.textContent = 'GARAGE INVENTORY';
     this.body.innerHTML = `<div class="coll-grid" id="coll-grid"></div>`;
     const grid = this.body.querySelector('#coll-grid')!;
     for (const d of DEALERSHIP) {
       const owned = p.owns(d.key);
-      const card = h(`<button class="coll-card${owned ? '' : ' locked'}">
+      const locked = wins < d.unlockWins;
+      // the inventory is read-only: it never spends credits, it sends you to
+      // the dealership to buy — so a stray click can't empty the wallet
+      const state = owned
+        ? (d.key === activeKey ? 'ACTIVE CAR' : 'DRIVE THIS CAR')
+        : locked ? `LOCKED · ${d.unlockWins - wins} WINS` : `BUY IN DEALERSHIP · ${money(d.price)}`;
+      const card = h(`<button class="coll-card${owned ? '' : ' locked'}${d.key === activeKey ? ' on' : ''}">
         <span class="cc-cat">${d.category}</span>
         <span class="cc-name">${d.label}</span>
         <span class="cc-sub">${d.sub}</span>
         <span class="cc-stats">
           <span>${d.power} hp</span><span>${d.weight} kg</span><span>${d.topSpeed} km/h</span>
         </span>
-        <span class="cc-state">${owned ? 'IN GARAGE' : `BUY · ${money(d.price)}`}</span>
+        <span class="cc-state">${state}</span>
       </button>`);
-      if (owned) {
-        card.addEventListener('click', () => {
+      card.addEventListener('click', () => {
+        if (owned) {
           this.bridge.sfx('click');
           this.previewCar(d.key);
-        });
-      } else {
-        card.addEventListener('click', () => {
-          if (this.bridge.profile.buy(d.key)) {
-            this.bridge.sfx('buy');
-            this.bridge.previewCar(d.key);
-          } else this.bridge.sfx('deny');
-        });
-      }
+          this.toast(`${d.label} · NOW YOUR ACTIVE CAR`);
+          return;
+        }
+        // unowned: never charge here, go and buy it with the full dealer flow
+        this.bridge.sfx('click');
+        this.go('dealer');
+        this.toast(locked
+          ? `LOCKED · WIN ${d.unlockWins} ROUND${d.unlockWins === 1 ? '' : 'S'} TO UNLOCK ${d.label}`
+          : `${d.label} · ${money(d.price)} IN THE DEALERSHIP`);
+      });
       grid.appendChild(card);
     }
     this.foot.innerHTML = '';
+    const dealer = h(`<button class="pn-btn pn-primary">OPEN DEALERSHIP ▶</button>`);
+    dealer.addEventListener('click', () => this.go('dealer'));
     const back = h(`<button class="pn-btn">BACK</button>`);
     back.addEventListener('click', () => this.closeScreen());
-    this.foot.append(back);
+    this.foot.append(dealer, back);
   }
 
   /* ---- DEALERSHIP ------------------------------------------------------ */
