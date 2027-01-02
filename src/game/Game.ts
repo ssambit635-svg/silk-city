@@ -776,7 +776,7 @@ export class Game {
     // darker presets need stronger lamps; dense fog makes the beams visible
     const darkness = Math.max(0, Math.min(1, 1 - p.sunIntensity / 3.4));
     const fog = p.fogDensity;
-    if (this.car.lights) this.car.lights.setEnvironment(Math.max(darkness, wet * 0.6), fog + wet * 0.004);
+    if (this.car?.lights) this.car.lights.setEnvironment(Math.max(darkness, wet * 0.6), fog + wet * 0.004);
   }
 
   /** cycle graphics preset: cinematic -> ultra -> high -> balanced */

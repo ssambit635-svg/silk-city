@@ -4,7 +4,7 @@ import type { CrashHit } from './World';
 import { dressCarModel, type CarDressRefs } from './CarDress';
 import type { CarPaintName } from './CarMaterials';
 import { CarLights } from './CarLights';
-import { CarSuspension } from './CarWheels';
+import { CarSuspension, detectWheelHubs } from './CarWheels';
 import { CarRain } from './CarRain';
 import { makeChrome, makeRim } from './CarMaterials';
 import { applyCustomisation, partOption, physicsMods, type CustomisationRefs, type PhysicsMods } from './Customisation';
@@ -561,9 +561,12 @@ export class Vehicle {
         this.shadowGen?.addShadowCaster(m, false);
       }
 
-      // suspension + brake hardware ride on the visual body node
+      // suspension + brake hardware ride on the visual body node. The discs
+      // and calipers are placed on the axles measured from THIS model, so they
+      // sit inside the wheels instead of floating at the Corvette's hubs.
       const bodyNode = this.body ?? this.root;
-      const susp = new CarSuspension(scene, bodyNode, dress, 'player');
+      const hubs = detectWheelHubs(this.fitMeshes, bodyNode);
+      const susp = new CarSuspension(scene, bodyNode, dress, 'player', hubs);
       susp.attach(bodyNode, this.shadowGen);
       this.suspension = susp;
 
@@ -698,25 +701,18 @@ export class Vehicle {
     try { this.root.dispose(); } catch { /* ignore */ }
   }
 
-  private rebuildAfterSwap(scene: BABYLON.Scene) {
-    const d = this.dress;
-    if (!d) return;
-    const bodyNode = this.body ?? this.root;
-    // 1. paint + bolt-on parts first: `this.custom` is the single source of
-    //    truth for paint, so the swapped car can never inherit the old colour
-    this.applyCustom();
-    const susp = new CarSuspension(scene, bodyNode, d, 'player');
-    susp.attach(bodyNode, this.shadowGen);
-    this.suspension = susp;
-    this.lights = new CarLights(scene, this.root, d, true);
-    this.lights.lampsOn = this.lampsOn;
-    const glassMat = this.root.getChildMeshes(false)
-      .map((m) => m.material as BABYLON.PBRMaterial | null)
-      .find((m) => !!m && m.name.includes('carGlass') && m.name.includes('tint')) ?? null;
-    const wet = this.carRain ? 1 : 0;
-    this.carRain = new CarRain(scene, glassMat, d.paint);
-    if (wet) this.carRain.setWetness(1);
-    this.modelReady = true;
+  /**
+   * After a model swap: refresh the parts that depend on the new geometry.
+   *
+   * `loadModel()` has already built the dress layer, the suspension/brake
+   * hardware, the lamp rig and the rain shaders for the new model (and
+   * `teardownModel()` disposed the previous ones), so the only thing left is
+   * to confirm the model is usable. Building them a second time here is what
+   * used to leave two brake discs and two calipers on every wheel.
+   */
+  private rebuildAfterSwap(_scene: BABYLON.Scene) {
+    if (!this.dress || !this.modelReady) return;
+    this.mods = physicsMods(this.custom);
   }
 
   /** fit a new customisation set — visual parts rebuild immediately */

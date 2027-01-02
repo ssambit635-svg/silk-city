@@ -34,7 +34,7 @@ export class CarLights {
   private beamsVisible = false;
   /** headlamps are only lit while the car is actually being driven */
   lampsOn = false;
-  private beamMat: BABYLON.StandardMaterial;
+  private beamMat: BABYLON.StandardMaterial | null = null;
   private darkness = 0.55;
   private rootQuat = new BABYLON.Quaternion();
   private fog = 0.001;
@@ -92,39 +92,37 @@ export class CarLights {
       this.brakeGlow.parent = root;
     }
 
-    // additive beam volumes (visible shafts in fog)
-    this.beamMat = new BABYLON.StandardMaterial(`beamMat_${root.name}`, scene);
-    this.beamMat.disableLighting = true;
-    this.beamMat.emissiveColor = new BABYLON.Color3(0, 0, 0);
-    this.beamMat.emissiveTexture = CarLights.beamTex(scene);
-    this.beamMat.opacityTexture = this.beamMat.emissiveTexture;
-    this.beamMat.alpha = 0;
-    this.beamMat.alphaMode = BABYLON.Engine.ALPHA_ADD;
-    this.beamMat.backFaceCulling = false;
-    this.beamMat.disableDepthWrite = true;
-    this.beamMat.fogEnabled = false;
-    for (const side of [-1, 1]) {
-      const cone = BABYLON.MeshBuilder.CreateCylinder(
-        `beam_${side}_${root.name}`,
-        { diameterTop: 0.18, diameterBottom: 3.4, height: 15, tessellation: 14, cap: BABYLON.Mesh.NO_CAP },
-        scene,
-      );
-      // cylinder is +Y; rotate so it points forward (+Z) and push the narrow
-      // end to the lamp
-      cone.rotation.x = Math.PI / 2;
-      cone.rotation.z = side * -0.06;
-      cone.position.set(side * 0.74, 0.52, 9.2);
-      cone.material = this.beamMat;
-      cone.parent = root;
-      cone.isPickable = false;
-      cone.receiveShadows = false;
-      cone.setEnabled(false);
-      this.beams.push(cone);
-    }
-    if (!isPlayer) {
-      // AI cars get lenses only — no beam volumes, no lights
-      this.beams.forEach((b) => b.dispose());
-      this.beams = [];
+    // additive beam volumes (visible shafts in fog) — player only: an AI car
+    // gets lenses and nothing else, so it costs zero meshes and zero materials
+    if (isPlayer) {
+      this.beamMat = new BABYLON.StandardMaterial(`beamMat_${root.name}`, scene);
+      this.beamMat.disableLighting = true;
+      this.beamMat.emissiveColor = new BABYLON.Color3(0, 0, 0);
+      this.beamMat.emissiveTexture = CarLights.beamTex(scene);
+      this.beamMat.opacityTexture = this.beamMat.emissiveTexture;
+      this.beamMat.alpha = 0;
+      this.beamMat.alphaMode = BABYLON.Engine.ALPHA_ADD;
+      this.beamMat.backFaceCulling = false;
+      this.beamMat.disableDepthWrite = true;
+      this.beamMat.fogEnabled = false;
+      for (const side of [-1, 1]) {
+        const cone = BABYLON.MeshBuilder.CreateCylinder(
+          `beam_${side}_${root.name}`,
+          { diameterTop: 0.18, diameterBottom: 3.4, height: 15, tessellation: 14, cap: BABYLON.Mesh.NO_CAP },
+          scene,
+        );
+        // cylinder is +Y; rotate so it points forward (+Z) and push the narrow
+        // end to the lamp
+        cone.rotation.x = Math.PI / 2;
+        cone.rotation.z = side * -0.06;
+        cone.position.set(side * 0.74, 0.52, 9.2);
+        cone.material = this.beamMat;
+        cone.parent = root;
+        cone.isPickable = false;
+        cone.receiveShadows = false;
+        cone.setEnabled(false);
+        this.beams.push(cone);
+      }
     }
   }
 
@@ -167,7 +165,7 @@ export class CarLights {
     // all — the cones used to stay in the scene as disabled meshes, so they
     // still ate raycasts and still lit the showroom floor.
     const beamA = Math.min(0.5, this.fog * 62 + this.darkness * 0.05);
-    this.beamMat.alpha = beamA;
+    if (this.beamMat) this.beamMat.alpha = beamA;
     const showBeam = this.lampsOn && beamA > 0.03;
     if (showBeam !== this.beamsVisible) {
       this.beamsVisible = showBeam;
@@ -218,7 +216,8 @@ export class CarLights {
     for (const sp of this.spots) sp.dispose();
     this.brakeGlow?.dispose();
     for (const b of this.beams) b.dispose();
-    this.beamMat.dispose();
+    this.beamMat?.dispose();
+    this.beamMat = null;
   }
 }
 
