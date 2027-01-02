@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Horizon X · powertrain audio comparison</title>
+    <style>
+      body { margin: 0; padding: 28px 34px; background: #0d0d11; color: #f2ece4;
+        font-family: system-ui, -apple-system, sans-serif; }
+      h1 { font-size: 22px; letter-spacing: 5px; margin: 0 0 4px; color: #ffd75e; }
+      p.sub { margin: 0 0 22px; font-size: 13px; opacity: .7; }
+      .row { display: flex; align-items: center; gap: 16px; padding: 12px 14px;
+        border: 1px solid rgba(255,255,255,.12); border-radius: 10px; margin-bottom: 12px; }
+      .name { width: 260px; font-size: 14px; }
+      .name small { display: block; opacity: .6; font-size: 11px; letter-spacing: 1px; }
+      button { background: #ffd75e; color: #14110c; border: 0; border-radius: 7px;
+        padding: 9px 18px; font-weight: 800; letter-spacing: 1px; cursor: pointer; }
+      button:disabled { opacity: .45; cursor: default; }
+      audio { height: 34px; flex: 1; }
+      .status { font-size: 11px; opacity: .55; width: 90px; }
+    </style>
+  </head>
+  <body>
+    <h1>POWERTRAIN AUDIO</h1>
+    <p class="sub">Each clip is the real engine synthesiser from the game, rendered offline:
+      idle → full throttle through every gear → lift off.</p>
+    <div id="rows"></div>
+    <script type="module" src="/src/audioExport.ts"></script>
+  </body>
+</html>
