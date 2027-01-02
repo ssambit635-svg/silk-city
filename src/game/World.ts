@@ -722,7 +722,7 @@ export class World {
     steel.diffuseColor = new BABYLON.Color3(0.18, 0.2, 0.24);
     steel.specularColor = new BABYLON.Color3(0.5, 0.5, 0.55);
 
-    const postH = 8.2;
+    const postH = 11.6;
     for (const side of [-1, 1]) {
       const post = BABYLON.MeshBuilder.CreateBox('gantryPost', { width: 0.7, height: postH, depth: 0.7 }, scene);
       post.position.set(side * off, postH / 2, 0);
@@ -737,25 +737,43 @@ export class World {
     beam.material = steel;
     beam.isPickable = false;
 
-    // sign board with HORIZON X text
-    const tex = new BABYLON.DynamicTexture('gantryTex', { width: 1024, height: 128 }, scene, true);
+    // sign board: a wide gantry banner. The texture is generated at exactly
+    // the aspect ratio of the plane it lands on (no stretching) and has a
+    // painted border so the lettering is not left bleeding off the edges.
+    const signW = off * 2 - 1;
+    const signH = 2.0;
+    const texW = 2048;
+    const texH = Math.max(96, Math.round(texW * (signH / signW)));
+    const tex = new BABYLON.DynamicTexture('gantryTex', { width: texW, height: texH }, scene, true);
     const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
     ctx.fillStyle = '#0a0e16';
-    ctx.fillRect(0, 0, 1024, 128);
+    ctx.fillRect(0, 0, texW, texH);
+    // thin accent rules top and bottom
+    ctx.fillStyle = '#ccff00';
+    ctx.fillRect(0, 0, texW, Math.max(3, texH * 0.035));
+    ctx.fillRect(0, texH - Math.max(3, texH * 0.035), texW, Math.max(3, texH * 0.035));
     ctx.fillStyle = '#ffd75e';
-    ctx.font = 'bold 86px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('HORIZON X  ·  GRAND PRIX', 512, 68);
+    // shrink-to-fit so the whole line always stays inside the board
+    let fs = Math.round(texH * 0.62);
+    const label = 'HORIZON X  ·  GRAND PRIX';
+    do {
+      ctx.font = `900 ${fs}px system-ui, -apple-system, sans-serif`;
+      fs -= 2;
+    } while (ctx.measureText(label).width > texW * 0.92 && fs > 12);
+    ctx.fillText(label, texW / 2, texH * 0.52);
     tex.update();
+    tex.wrapU = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
     const signMat = new BABYLON.StandardMaterial('gantrySign', scene);
     signMat.diffuseTexture = tex;
     signMat.emissiveTexture = tex;
     signMat.emissiveColor = new BABYLON.Color3(0.85, 0.85, 0.85);
     signMat.specularColor = new BABYLON.Color3(0, 0, 0);
     for (const face of [1, -1]) {
-      const sign = BABYLON.MeshBuilder.CreatePlane('gantrySignFace', { width: off * 2 - 1, height: 2.6 }, scene);
-      sign.position.set(0, postH - 2.1, face * 0.5);
+      const sign = BABYLON.MeshBuilder.CreatePlane('gantrySignFace', { width: signW, height: signH }, scene);
+      sign.position.set(0, postH - 1.9, face * 0.5);
       sign.rotation.y = face > 0 ? 0 : Math.PI;
       sign.parent = root;
       sign.material = signMat;

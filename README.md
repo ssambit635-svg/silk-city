@@ -123,6 +123,22 @@ parts, wins, best lap, settings) and restored on boot.
 
 ## Controls
 
+| Key | Action |
+| --- | --- |
+| `W` / `↑` | Accelerate |
+| `S` / `↓` | Brake / reverse |
+| `A` `D` / `←` `→` | Steer |
+| `Space` | Handbrake (drift) |
+| **double-tap `Space`** | **NITRO boost** (exhaust flames + FOV kick + speed lines) |
+| `C` | Camera: **chase → 360 orbit → far → hood** |
+| **drag the mouse** (any camera) | Look around — the main camera swings around the car and recentres when you let go. Wheel zooms in the 360 cam (slow turntable when idle) |
+| `R` | Back to the grid |
+| `` ` `` | Debug overlay |
+
+Touch devices get GAS / BRK / DRIFT / NITRO / CAM buttons plus drag-to-orbit.
+
+Touch controls appear automatically on touch devices.
+
 ## Run
 
 ```bash
