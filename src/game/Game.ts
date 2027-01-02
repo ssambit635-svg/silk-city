@@ -353,6 +353,7 @@ export class Game {
   }
 
   private resetToGrid() {
+    this.camRig?.snap();
     this.placePlayerOnGrid();
     this.playerDist = 0;
     this.opponents.resetGrid(this.startIndex);
@@ -573,6 +574,7 @@ export class Game {
         );
       } catch { /* ignore */ }
     }
+    this.car.setLamps(false);
     this.applyAtmoPaused(true);
     this.hideWorldForShowroom();
     // keep the weather cycle from clobbering the showroom grade
@@ -669,6 +671,7 @@ export class Game {
     this.showroom?.deactivate();
     this.showroomLock = false;
     this.restoreWorldAfterShowroom();
+    this.car.setLamps(true);
     this.applyAtmoPaused(false);
     (this.scene as unknown as { environmentIntensity: number }).environmentIntensity = 1;
     this.pipeline.bloomEnabled = true;
@@ -1080,6 +1083,8 @@ export class Game {
       if (Math.abs(orb.yaw) > 0 || Math.abs(orb.pitch) > 0 || Math.abs(orb.zoom) > 0) {
         this.camRig.dragOrbit(orb.yaw, orb.pitch, orb.zoom);
       }
+      // holding the pointer pauses auto-recentre; letting go starts the timer
+      this.camRig.lookHeld = this.input.orbitDragging;
       if (this.input.orbitDragging) this.camRig.orbitIdle = 0;
       else if (this.camRig.mode === 'free') this.camRig.orbitIdle += dt;
       this.camRig.addShake(this.shake);

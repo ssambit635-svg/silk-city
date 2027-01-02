@@ -29,8 +29,11 @@ export class CarLights {
   private root: BABYLON.TransformNode;
   private refs: CarDressRefs;
   private spots: BABYLON.SpotLight[] = [];
-  private brakeGlow: BABYLON.PointLight;
+  private brakeGlow: BABYLON.PointLight | null;
   private beams: BABYLON.Mesh[] = [];
+  private beamsVisible = false;
+  /** headlamps are only lit while the car is actually being driven */
+  lampsOn = false;
   private beamMat: BABYLON.StandardMaterial;
   private darkness = 0.55;
   private rootQuat = new BABYLON.Quaternion();
@@ -42,13 +45,25 @@ export class CarLights {
   private brakeCool = 0;
   private lastBraking = false;
 
+  /** one shared gradient for every beam cone */
+  private static beamTextures = new WeakMap<BABYLON.Scene, BABYLON.DynamicTexture>();
+  private static beamTex(scene: BABYLON.Scene): BABYLON.DynamicTexture {
+    let t = CarLights.beamTextures.get(scene);
+    if (!t) { t = beamTexture(scene); CarLights.beamTextures.set(scene, t); }
+    return t;
+  }
+
   constructor(scene: BABYLON.Scene, root: BABYLON.TransformNode, refs: CarDressRefs, isPlayer: boolean) {
     this.scene = scene;
     this.root = root;
     this.refs = refs;
 
-    // two real spot lights: they light the asphalt, kerbs and fog volumes
-    for (const side of [-1, 1]) {
+    // TWO real spot lights per car — but ONLY for the player. An AI car has no
+    // tow hitch worth a spotlight anyway, and more importantly every extra real
+    // light raises `scene.lights.length`, which the glTF loader copies into
+    // `maxSimultaneousLights` on EVERY material in the scene. That overflowed
+    // GL_MAX_VERTEX_UNIFORM_BUFFERS and blacked out every shader in the game.
+    if (isPlayer) for (const side of [-1, 1]) {
       const sp = new BABYLON.SpotLight(
         `headlamp_${side}_${root.name}`,
         new BABYLON.Vector3(side * 0.74, 0.55, 1.95),
@@ -67,17 +82,21 @@ export class CarLights {
     }
 
     // brake glow: a cheap red point light behind the car (only while braking)
-    this.brakeGlow = new BABYLON.PointLight(`brakeGlow_${root.name}`, new BABYLON.Vector3(0, 0.78, -2.5), scene);
-    this.brakeGlow.diffuse = new BABYLON.Color3(1, 0.1, 0.05);
-    this.brakeGlow.intensity = 0;
-    this.brakeGlow.range = 9;
-    this.brakeGlow.parent = root;
+    this.brakeGlow = isPlayer
+      ? new BABYLON.PointLight(`brakeGlow_${root.name}`, new BABYLON.Vector3(0, 0.78, -2.5), scene)
+      : null;
+    if (this.brakeGlow) {
+      this.brakeGlow.diffuse = new BABYLON.Color3(1, 0.1, 0.05);
+      this.brakeGlow.intensity = 0;
+      this.brakeGlow.range = 9;
+      this.brakeGlow.parent = root;
+    }
 
     // additive beam volumes (visible shafts in fog)
     this.beamMat = new BABYLON.StandardMaterial(`beamMat_${root.name}`, scene);
     this.beamMat.disableLighting = true;
     this.beamMat.emissiveColor = new BABYLON.Color3(0, 0, 0);
-    this.beamMat.emissiveTexture = beamTexture(scene);
+    this.beamMat.emissiveTexture = CarLights.beamTex(scene);
     this.beamMat.opacityTexture = this.beamMat.emissiveTexture;
     this.beamMat.alpha = 0;
     this.beamMat.alphaMode = BABYLON.Engine.ALPHA_ADD;
@@ -103,7 +122,7 @@ export class CarLights {
       this.beams.push(cone);
     }
     if (!isPlayer) {
-      // AI cars get lenses + one cheap spot, never the beam volumes
+      // AI cars get lenses only — no beam volumes, no lights
       this.beams.forEach((b) => b.dispose());
       this.beams = [];
     }
@@ -127,7 +146,8 @@ export class CarLights {
     this.crashFlash = Math.max(0, (input.crashFlash ?? 0));
 
     // ---- head lamps ------------------------------------------------------
-    const lampOn = 0.22 + this.darkness * 1.05;
+    // a parked showroom car has everything switched off
+    const lampOn = this.lampsOn ? 0.22 + this.darkness * 1.05 : 0;
     for (let i = 0; i < this.spots.length; i++) {
       const sp = this.spots[i];
       const side = i === 0 ? -1 : 1;
@@ -142,17 +162,23 @@ export class CarLights {
     }
     if (r.drl) r.drl.emissiveIntensity = 1.6 + this.darkness * 0.8;
 
-    // beam volumes only show when there is something in the air to catch them
+    // Beam volumes: only while driving, and only when there is something in
+    // the air to catch them. A parked showroom car shows NO beam geometry at
+    // all — the cones used to stay in the scene as disabled meshes, so they
+    // still ate raycasts and still lit the showroom floor.
     const beamA = Math.min(0.5, this.fog * 62 + this.darkness * 0.05);
     this.beamMat.alpha = beamA;
-    const showBeam = beamA > 0.03;
-    for (const b of this.beams) b.setEnabled(showBeam);
+    const showBeam = this.lampsOn && beamA > 0.03;
+    if (showBeam !== this.beamsVisible) {
+      this.beamsVisible = showBeam;
+      for (const b of this.beams) b.setEnabled(showBeam);
+    }
 
     // ---- brake lamps -----------------------------------------------------
     const bI = braking ? 3.6 : 0.16;
     if (r.brake) r.brake.emissiveIntensity = bI;
     if (r.tail) r.tail.emissiveIntensity = braking ? 2.6 : 0.55 + this.darkness * 0.35;
-    this.brakeGlow.intensity = braking ? 2.4 : 0;
+    if (this.brakeGlow) this.brakeGlow.intensity = braking ? 2.4 : 0;
     // rotors glow after hard braking
     if (r.disc) {
       const heat = this.brakeCool * 0.5;
@@ -190,7 +216,7 @@ export class CarLights {
 
   dispose() {
     for (const sp of this.spots) sp.dispose();
-    this.brakeGlow.dispose();
+    this.brakeGlow?.dispose();
     for (const b of this.beams) b.dispose();
     this.beamMat.dispose();
   }

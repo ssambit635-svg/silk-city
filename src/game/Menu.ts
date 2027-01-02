@@ -216,6 +216,7 @@ export class Shell {
 
   private renderScreen() {
     if (this.screen === 'root') return;
+    this.renderCredits();
     switch (this.screen) {
       case 'garage': return this.renderGarage();
       case 'customise': return this.renderCustomise();
@@ -224,6 +225,24 @@ export class Shell {
       case 'dealer': return this.renderDealer();
       case 'settings': return this.renderSettings();
     }
+  }
+
+  /** brief on-screen confirmation so a click never feels dead */
+  private toastTimer: number | null = null;
+  private toast(msg: string) {
+    let el = document.getElementById('pn-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'pn-toast';
+      this.panel.appendChild(el);
+    }
+    el.textContent = msg;
+    el.classList.add('show');
+    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      el!.classList.remove('show');
+      this.toastTimer = null;
+    }, 2200);
   }
 
   /* ---- GARAGE: lighting presets, specs, owned cars --------------------- */
@@ -268,6 +287,7 @@ export class Shell {
         this.bridge.sfx('click');
         this.bridge.setLighting(i);
         this.renderGarage();
+        this.toast(`LIGHTING · ${lp.label}`);
       });
       lightRow.appendChild(b);
     });
@@ -294,6 +314,7 @@ export class Shell {
     customise.addEventListener('click', () => this.go('customise'));
     const race = h(`<button class="pn-btn">RACE THIS CAR</button>`);
     race.addEventListener('click', () => {
+      this.screen = 'root';
       this.bridge.enterEvent(EVENTS[0]);
     });
     this.foot.append(customise, race);
@@ -356,6 +377,7 @@ export class Shell {
         this.bridge.profile.setCustom(key, { [this.customSlot]: o.key } as Partial<Customisation>);
         this.bridge.previewCar(key);
         this.renderCustomise();
+        this.toast(`${o.label} FITTED`);
       });
       slotBody.appendChild(card);
     }
@@ -491,6 +513,7 @@ export class Shell {
         }
         if (locked) {
           this.bridge.sfx('deny');
+          this.toast(`LOCKED · WIN ${d.unlockWins} ROUND${d.unlockWins === 1 ? '' : 'S'} TO UNLOCK`);
           return;
         }
         if (this.bridge.profile.buy(d.key)) {
@@ -498,7 +521,11 @@ export class Shell {
           this.previewCar(d.key);
           this.renderDealer();
           this.renderCredits();
-        } else this.bridge.sfx('deny');
+          this.toast(`${d.label} ADDED TO YOUR GARAGE`);
+        } else {
+          this.bridge.sfx('deny');
+          this.toast(`NOT ENOUGH CREDITS · NEED ${money(d.price)}`);
+        }
       });
       grid.appendChild(card);
     }

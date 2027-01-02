@@ -121,6 +121,7 @@ export class Opponents {
     try {
       const { Vehicle } = await import('./Vehicle');
       const container = await Vehicle.loadCarContainer(scene);
+      Vehicle.clampLights(scene);
       for (let i = 0; i < this.cars.length; i++) {
         const car = this.cars[i];
         const cloned = container.instantiateModelsToScene((name) => `${name}_opp${i}`, true, { doNotInstantiate: true });
@@ -175,7 +176,10 @@ export class Opponents {
     const step = TRACK.spacing;
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
-      const back = 6 + i * 4; // samples behind the player (player sits 4 samples back)
+      // Samples behind the player (player sits at sample -4). 7 samples = 14 m
+      // between rows: at 8 m the 4.7 m cars interpenetrated, and the chase
+      // camera (5.6 m behind the player) spawned INSIDE the car in the next row.
+      const back = 11 + i * 7;
       const idx = this.track.index(-back);
       const p = this.track.samples[idx];
       const off = (i % 2 === 0 ? 1 : -1) * 3.4;
@@ -321,10 +325,13 @@ export class Opponents {
       car.root.rotation.y = car.yaw;
       const spin = (car.speed / CAR.wheelRadius) * dt;
       for (const w of car.spin) w.rotation.x += spin;
-      this.lights[ci]?.update(dt, {
-        speed: car.speed, throttle: 0.6, brake: car.crashTimer > 0 ? 1 : 0.0,
-        handbrake: false, steer: 0, boosting: false, reversing: false,
-      });
+      if (this.lights[ci]) {
+        this.lights[ci].lampsOn = true;
+        this.lights[ci].update(dt, {
+          speed: car.speed, throttle: 0.6, brake: car.crashTimer > 0 ? 1 : 0.0,
+          handbrake: false, steer: 0, boosting: false, reversing: false,
+        });
+      }
     }
     return best;
   }

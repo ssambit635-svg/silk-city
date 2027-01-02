@@ -93,13 +93,39 @@ export class Vehicle {
 
   /** bumped on every teardown so a slow in-flight load is thrown away */
   private loadToken = 0;
+  /** head lamps: off while the car is parked in the showroom */
+  private lampsOn = false;
 
   /** the Corvette GLB is shared by the player and the AI grid: load it once */
+  /**
+   * The glTF loader sets `maxSimultaneousLights` on EVERY material in the
+   * scene to `scene.lights.length` the moment a model finishes loading. With a
+   * fleet of AI cars that count reached 28, which pushed the vertex shader past
+   * GL_MAX_VERTEX_UNIFORM_BUFFERS and blacked the whole game out whenever the
+   * player picked any car other than the one loaded first. This is the one
+   * place that number is allowed to be written.
+   */
+  static readonly MAX_LIGHTS = 4;
+
+  static clampLights(scene: BABYLON.Scene) {
+    for (const mat of scene.materials) {
+      const m = mat as unknown as { maxSimultaneousLights?: number };
+      if (m.maxSimultaneousLights !== undefined && m.maxSimultaneousLights > Vehicle.MAX_LIGHTS) {
+        m.maxSimultaneousLights = Vehicle.MAX_LIGHTS;
+      }
+    }
+  }
+
   static loadCarContainer(scene: BABYLON.Scene, urlOverride?: string): Promise<BABYLON.AssetContainer> {
     const url = urlOverride ?? (globalThis as { __CAR_MODEL_URL?: string }).__CAR_MODEL_URL ?? '/models/corvette.glb';
     let c = Vehicle.carContainers.get(url);
     if (!c) {
-      c = BABYLON.LoadAssetContainerAsync(url, scene);
+      c = BABYLON.LoadAssetContainerAsync(url, scene).then((container) => {
+        // loaders are free to raise the light ceiling while loading — put the
+        // budget back straight away
+        Vehicle.clampLights(scene);
+        return container;
+      });
       Vehicle.carContainers.set(url, c);
     }
     return c;
@@ -467,6 +493,7 @@ export class Vehicle {
     const token = this.loadToken;
     try {
       const container = await Vehicle.loadCarContainer(scene, this.carModel);
+      Vehicle.clampLights(scene);
       // the car was swapped again while this GLB was downloading — drop it
       if (token !== this.loadToken) return;
       // instance a private copy — never re-parent nodes that belong to the container
@@ -542,6 +569,7 @@ export class Vehicle {
 
       // lighting rig: LED beams, brake lamps, indicators, fog volumes
       this.lights = new CarLights(scene, this.root, dress, true);
+      this.lights.lampsOn = this.lampsOn;
 
       // water on glass + paint
       const glassMat = rootNode.getChildMeshes()
@@ -642,6 +670,12 @@ export class Vehicle {
     }
   }
 
+  /** head lamps on/off — off in the showroom, on while driving or racing */
+  setLamps(on: boolean) {
+    this.lampsOn = on;
+    if (this.lights) this.lights.lampsOn = on;
+  }
+
   /** number of nodes the current model owns — used by the tests */
   get modelNodeCount(): number {
     return this.root.getChildMeshes(false).length;
@@ -675,6 +709,7 @@ export class Vehicle {
     susp.attach(bodyNode, this.shadowGen);
     this.suspension = susp;
     this.lights = new CarLights(scene, this.root, d, true);
+    this.lights.lampsOn = this.lampsOn;
     const glassMat = this.root.getChildMeshes(false)
       .map((m) => m.material as BABYLON.PBRMaterial | null)
       .find((m) => !!m && m.name.includes('carGlass') && m.name.includes('tint')) ?? null;
@@ -880,8 +915,11 @@ export class Vehicle {
       w.spin.rotation.x += spin;
       if (w.front) w.spin.rotation.y = this.steerAngle;
     }
-    // lamp rig: beams, brake lamps, indicators, reverse lamps
+    // lamp rig: beams, brake lamps, indicators, reverse lamps. Head lamps are
+    // only ever lit while the car is being driven — in the showroom they are
+    // off and the beam geometry is removed from the scene entirely.
     if (this.lights) {
+      this.lights.lampsOn = this.lampsOn;
       this.lights.update(dt, {
         speed: newVFwd,
         throttle: input.throttle,

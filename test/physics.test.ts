@@ -115,6 +115,102 @@ console.log(failures === 0 ? `physics: ALL PASS (${passes})` : `physics: ${failu
     `${(((bearing() - before) * 180) / Math.PI).toFixed(0)}°`);
 }
 
+// --- orbit camera feature set -----------------------------------------------
+// Full 360° yaw, clamped pitch, a holdable look that only recentres after the
+// delay, speed-driven FOV, boom collision and frame-rate independent smoothing.
+{
+  const engine = new BABYLON.NullEngine();
+  const scene = new BABYLON.Scene(engine);
+  const cam = new BABYLON.FreeCamera('orbit', new BABYLON.Vector3(0, 4, -8), scene);
+  const rig = new CinematicCamera(scene, cam);
+  const target = {
+    pos: new BABYLON.Vector3(0, 0, 0),
+    forward: new BABYLON.Vector3(0, 0, 1),
+    speed: 0, boosting: 0, drifting: false, offTrack: false, yaw: 0,
+  };
+  const step = (frames: number, t = target) => { for (let i = 0; i < frames; i++) rig.update(1 / 60, t, false); };
+  const bearing = () => (Math.atan2(cam.position.x, cam.position.z) * 180) / Math.PI;
+  const wrapDeg = (d: number) => ((d % 360) + 540) % 360 - 180;
+
+  rig.setMode('chase');
+  step(120);
+  const rest = bearing();
+
+  // 1. a full 360° of drag is available (the boom can swing all the way round)
+  rig.lookHeld = true;                          // keep the framing while we sweep
+  for (let i = 0; i < 30; i++) rig.dragOrbit(Math.PI / 60, 0, 0);
+  step(90);
+  const quarterTurn = wrapDeg(bearing() - rest);
+  for (let i = 0; i < 30; i++) rig.dragOrbit(Math.PI / 60, 0, 0);
+  step(90);
+  const farSide = wrapDeg(bearing() - rest);
+  check('orbit yaw is not capped before a full turn', Math.abs(quarterTurn) > 84 && Math.abs(quarterTurn) < 100,
+    `${quarterTurn.toFixed(0)}° for a 90° drag`);
+  check('orbit camera can swing a full 180° round the car',
+    Math.abs(Math.abs(farSide) - 180) < 8, `${farSide.toFixed(0)}°`);
+  rig.lookHeld = false;
+  rig.setMode('chase');                         // back to a clean framing
+  step(120);
+
+  // 2. pitch is clamped to -5°..+45°
+  for (let i = 0; i < 40; i++) rig.dragOrbit(0, 0.1, 0);
+  check('camera pitch clamps at +45°', Math.abs(rig.lookPitch - (45 * Math.PI) / 180) < 1e-6,
+    `${((rig.lookPitch * 180) / Math.PI).toFixed(0)}°`);
+  for (let i = 0; i < 80; i++) rig.dragOrbit(0, -0.1, 0);
+  check('camera pitch clamps at -5°', Math.abs(rig.lookPitch - (-5 * Math.PI) / 180) < 1e-6,
+    `${((rig.lookPitch * 180) / Math.PI).toFixed(0)}°`);
+
+  // 3. holding the mouse keeps the framing; letting go recentres it
+  rig.setMode('chase');
+  step(120);
+  rig.dragOrbit(1.2, 0, 0);
+  rig.lookHeld = true;
+  step(360);                                   // 6 s with the button down
+  const heldYaw = rig.lookYaw;
+  rig.lookHeld = false;
+  step(300);                                   // 5 s released
+  check('the camera holds its framing while the mouse is held', Math.abs(heldYaw - 1.2) < 0.02,
+    `${heldYaw.toFixed(2)} rad after 6 s held`);
+  check('the camera recentres once the mouse is released', Math.abs(rig.lookYaw) < 0.01,
+    `${rig.lookYaw.toFixed(3)} rad`);
+
+  // 4. speed widens the field of view
+  rig.dragOrbit(0, 0, 0);
+  step(120, { ...target, speed: 0 });
+  const fovSlow = rig.fovDegrees;
+  step(240, { ...target, speed: 70 });
+  const fovFast = rig.fovDegrees;
+  check('field of view widens with speed', fovFast > fovSlow + 10,
+    `${fovSlow.toFixed(0)}° -> ${fovFast.toFixed(0)}°`);
+
+  // 5. the same input over the same wall-clock time lands in the same place at
+  //    any frame rate (the spring is stepped, not per-frame-lerped)
+  const run = (dt: number, seconds: number) => {
+    const c2 = new BABYLON.FreeCamera('fps', new BABYLON.Vector3(0, 4, -8), new BABYLON.Scene(engine));
+    const r2 = new CinematicCamera(c2.getScene(), c2);
+    r2.setMode('chase');
+    const t2 = { ...target, pos: new BABYLON.Vector3(0, 0, 0), forward: new BABYLON.Vector3(0, 0, 1), speed: 30 };
+    for (let i = 0; i < seconds / dt; i++) r2.update(dt, t2, false);
+    return c2.position.clone();
+  };
+  const at30 = run(1 / 30, 1.5);
+  const at120 = run(1 / 120, 1.5);
+  check('camera smoothing is frame-rate independent', BABYLON.Vector3.Distance(at30, at120) < 0.25,
+    `30 fps vs 120 fps differ by ${BABYLON.Vector3.Distance(at30, at120).toFixed(3)} m`);
+
+  // 6. a wall behind the car pulls the boom in instead of clipping through it
+  const wall = BABYLON.MeshBuilder.CreateBox('grandstand', { width: 40, height: 12, depth: 1 }, scene);
+  wall.position.set(0, 6, -3.2);
+  wall.isPickable = true;
+  const c3 = new BABYLON.FreeCamera('boom', new BABYLON.Vector3(0, 4, -8), scene);
+  const r3 = new CinematicCamera(scene, c3);
+  r3.setMode('chase');
+  const t3 = { ...target, speed: 0 };
+  for (let i = 0; i < 240; i++) r3.update(1 / 60, t3, false);
+  check('the boom pulls in when a wall is behind the car', c3.position.z > -3.2,
+    `camera at z=${c3.position.z.toFixed(2)}, wall face at z=-2.7`);
+}
+
 
 // --- customisation + dealership + save --------------------------------------
 {
