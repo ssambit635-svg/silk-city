@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Horizon X — F1-style circuit racer (Babylon.js + custom vehicle physics)",
+  "description": "Horizon X - a browser 3D racing game built with Babylon.js and custom vehicle physics. Built with Arena.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -19,5 +19,7 @@
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
     "vite": "^6.3.0"
-  }
+  },
+  "license": "MIT",
+  "homepage": "https://silk-city.vercel.app"
 }
