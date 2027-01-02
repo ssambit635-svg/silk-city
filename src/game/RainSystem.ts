@@ -30,6 +30,36 @@ function dotTexture(scene: BABYLON.Scene, name: string, soft = 0.5): BABYLON.Dyn
   return tex;
 }
 
+/** soft blob mask used as the puddle's alpha: irregular, never a perfect disc */
+function puddleMask(scene: BABYLON.Scene, seed: number): BABYLON.DynamicTexture {
+  const tex = new BABYLON.DynamicTexture(`puddleMask${seed}`, { width: 128, height: 128 }, scene, true);
+  const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+  ctx.clearRect(0, 0, 128, 128);
+  let s = seed * 7919 + 13;
+  const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  ctx.fillStyle = 'rgba(255,255,255,1)';
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    const rr = 26 + rnd() * 16;
+    const cx = 64 + Math.cos(a) * (10 + rnd() * 14);
+    const cy = 64 + Math.sin(a) * (10 + rnd() * 14);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rr * (0.7 + rnd() * 0.6), rr * (0.7 + rnd() * 0.6), rnd() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // ragged edge: knock a few bites out
+  ctx.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 9; i++) {
+    ctx.beginPath();
+    ctx.arc(rnd() * 128, rnd() * 128, 6 + rnd() * 13, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  tex.update();
+  tex.hasAlpha = true;
+  return tex;
+}
+
 function rippleTexture(scene: BABYLON.Scene): BABYLON.DynamicTexture {
   const tex = new BABYLON.DynamicTexture('rippleTex', { width: 128, height: 128 }, scene, true);
   const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
@@ -184,6 +214,51 @@ export class RainSystem {
     this.puddleRipples.addSizeGradient(1, 1.1);
     this.puddleRipples.start();
 
+    // ---- 5b. standing water: real puddle sheets on the asphalt ------------
+    // Thin water films that are always there (the circuit is in the wet
+    // season) and grow as the surface gets wetter. They are placed along the
+    // racing line where tyre rubber has polished the surface flat.
+    try {
+      const track = (globalThis as { __track?: { samples: { x: number; z: number; nx: number; nz: number }[] } }).__track;
+      if (track?.samples?.length) {
+        const samples = track.samples;
+        const hw = 7.4;
+        const masks = [puddleMask(scene, 1), puddleMask(scene, 4), puddleMask(scene, 9)];
+        for (let i = 0; i < 46; i++) {
+          const idx = Math.floor(Math.random() * samples.length);
+          const sm = samples[idx];
+          const lat = (Math.random() * 2 - 1) * hw;
+          const size = 2.6 + Math.random() * 5.4;
+          const mat = new BABYLON.PBRMaterial(`puddleMat${i}`, scene);
+          mat.albedoColor = new BABYLON.Color3(0.014, 0.017, 0.021);
+          mat.metallic = 0.0;
+          mat.roughness = 0.035;
+          mat.environmentIntensity = 1.9;
+          mat.alpha = 0.5;
+          mat.transparencyMode = BABYLON.PBRMaterial.PBRMATERIAL_ALPHABLEND;
+          mat.backFaceCulling = false;
+          mat.useAlphaFromAlbedoTexture = false;
+          mat.albedoTexture = masks[i % masks.length];
+          mat.opacityTexture = masks[i % masks.length];
+          mat.alphaCutOff = 0;
+          mat.disableDepthWrite = true;
+          mat.zOffset = -2;
+          const m = BABYLON.MeshBuilder.CreatePlane(`puddle${i}`, { width: size, height: size }, scene);
+          m.rotation.x = Math.PI / 2;
+          m.rotation.y = Math.random() * Math.PI * 2;
+          m.position.set(sm.x + sm.nx * lat, 0.0135 + i * 0.00002, sm.z + sm.nz * lat);
+          m.material = mat;
+          m.isPickable = false;
+          m.receiveShadows = true;
+          m.setEnabled(false);
+          this.puddleMeshes.push(m);
+          this.puddleMats.push(mat);
+        }
+      }
+    } catch (err) {
+      console.warn('[horizon-x] puddle sheets unavailable:', err);
+    }
+
     // ---- 6. lens droplets: a camera-parented overlay ----------------------
     this.lensTex = new BABYLON.DynamicTexture('lensRain', { width: 512, height: 288 }, scene, true);
     this.lensCtx = this.lensTex.getContext() as unknown as CanvasRenderingContext2D;
@@ -222,6 +297,18 @@ export class RainSystem {
     this.splashes.emitRate = wet * 520;
     (this.puddleRipples.emitter as BABYLON.Vector3).set(cam.camPos.x, 0.05, cam.camPos.z);
     this.puddleRipples.emitRate = Math.max(0, wet - 0.15) * 90;
+
+    // standing water films: always faintly present, growing with wetness
+    const puddleLevel = Math.max(0.12, wet);
+    for (let i = 0; i < this.puddleMeshes.length; i++) {
+      const m = this.puddleMeshes[i];
+      const on = puddleLevel > 0.14 || i % 3 === 0;
+      if (m.isEnabled() !== on) m.setEnabled(on);
+      const mat = this.puddleMats[i];
+      const a = (0.10 + puddleLevel * 0.42) * (i % 3 === 0 ? 1 : 0.75);
+      mat.alpha = a;
+      mat.roughness = 0.055 - puddleLevel * 0.03;
+    }
 
     this.mist.setEnabled(wet > 0.05);
     if (wet > 0.05) {

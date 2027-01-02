@@ -9,7 +9,7 @@ import { paintSunsetPanorama } from './Sky';
  * different lighting setup, not an orange tint.
  */
 
-export type WeatherKey = 'golden' | 'day' | 'overcast' | 'rain' | 'winter';
+export type WeatherKey = 'golden' | 'day' | 'overcast' | 'rain' | 'night' | 'winter';
 
 export interface WeatherPreset {
   key: WeatherKey;
@@ -146,6 +146,31 @@ export const WEATHER: Record<WeatherKey, WeatherPreset> = {
     precipitation: 'rain',
     precipRate: 1,
   },
+  night: {
+    key: 'night',
+    label: 'MIDNIGHT',
+    sunDir: [-0.30, 0.55, -0.42],
+    sunColor: [0.42, 0.52, 0.78],
+    sunIntensity: 0.34,
+    skyColor: [0.10, 0.13, 0.22],
+    groundColor: [0.025, 0.028, 0.04],
+    skyIntensity: 0.5,
+    fogColor: [0.045, 0.055, 0.09],
+    fogDensity: 0.0044,
+    fogMode: BABYLON.Scene.FOGMODE_EXP2,
+    cloudAmount: 0.5,
+    cloudColor: [0.16, 0.19, 0.27],
+    exposure: 1.12,
+    contrast: 1.12,
+    saturation: 0.92,
+    vignette: 1.3,
+    bloomWeight: 0.14,
+    bloomThreshold: 0.72,
+    envIntensity: 0.22,
+    temp: 12,
+    precipitation: 'none',
+    precipRate: 0,
+  },
   winter: {
     key: 'winter',
     label: 'WINTER FOG',
@@ -201,6 +226,13 @@ function paintSky(p: WeatherPreset, w = 2048, h = 1024): HTMLCanvasElement {
     g.addColorStop(0.50, rgb(0.74, 0.77, 0.80));
     g.addColorStop(0.62, rgb(0.44, 0.46, 0.48));
     g.addColorStop(1.00, rgb(0.18, 0.19, 0.20));
+  } else if (p.key === 'night') {
+    g.addColorStop(0.00, rgb(0.015, 0.02, 0.05));
+    g.addColorStop(0.28, rgb(0.03, 0.04, 0.09));
+    g.addColorStop(0.47, rgb(0.07, 0.09, 0.16));
+    g.addColorStop(0.51, rgb(0.09, 0.11, 0.18));
+    g.addColorStop(0.60, rgb(0.03, 0.035, 0.05));
+    g.addColorStop(1.00, rgb(0.012, 0.014, 0.02));
   } else if (p.key === 'rain') {
     g.addColorStop(0.00, rgb(0.16, 0.18, 0.21));
     g.addColorStop(0.36, rgb(0.30, 0.33, 0.37));
@@ -220,10 +252,11 @@ function paintSky(p: WeatherPreset, w = 2048, h = 1024): HTMLCanvasElement {
   // sun glow (soft, wide for hazy presets)
   const u = (Math.atan2(dir.x, dir.z) / (Math.PI * 2) + 0.5) * w;
   const v = (0.5 - Math.asin(Math.max(-1, Math.min(1, dir.y))) / Math.PI) * h;
-  const glowR = p.key === 'day' ? 240 : 520;
+  const glowR = p.key === 'day' ? 240 : p.key === 'night' ? 300 : 520;
   for (const wrap of [0, -w, w]) {
     const halo = ctx.createRadialGradient(u + wrap, v, 0, u + wrap, v, glowR);
-    const core = p.key === 'day' ? 'rgba(255,252,238,1)' : 'rgba(255,250,235,0.85)';
+    const core = p.key === 'day' ? 'rgba(255,252,238,1)' : p.key === 'night' ? 'rgba(150,175,225,0.55)' : 'rgba(255,250,235,0.85)';
+    if (p.key === 'night') halo.addColorStop(0, core);
     halo.addColorStop(0, core);
     halo.addColorStop(0.08, rgb(p.sunColor[0], p.sunColor[1], p.sunColor[2], 0.75));
     halo.addColorStop(0.32, rgb(p.sunColor[0], p.sunColor[1], p.sunColor[2], 0.16));
@@ -252,6 +285,33 @@ function paintSky(p: WeatherPreset, w = 2048, h = 1024): HTMLCanvasElement {
       ctx.fill();
     }
   }
+  // stars — only the night preset gets them
+  if (p.key === 'night') {
+    for (let i = 0; i < 1400; i++) {
+      const sx = rnd() * w;
+      const sy = rnd() * h * 0.48;
+      const bright = 0.25 + rnd() * 0.75;
+      const size = rnd() < 0.08 ? 1.8 : 0.9 + rnd() * 0.7;
+      ctx.fillStyle = `rgba(${Math.round(200 + rnd() * 55)},${Math.round(210 + rnd() * 45)},${Math.round(225 + rnd() * 30)},${bright})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // moon
+    const mx = w * 0.34, my = h * 0.2, mr = w * 0.012;
+    for (let i = 4; i >= 1; i--) {
+      const halo = ctx.createRadialGradient(mx, my, 0, mx, my, mr * i * 5);
+      halo.addColorStop(0, 'rgba(226,236,255,0.30)');
+      halo.addColorStop(1, 'rgba(226,236,255,0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.fillStyle = 'rgba(235,242,255,0.95)';
+    ctx.beginPath();
+    ctx.arc(mx, my, mr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // haze band at horizon
   const haze = ctx.createLinearGradient(0, h * 0.42, 0, h * 0.58);
   haze.addColorStop(0, rgb(fr, fg, fb, 0));
@@ -281,6 +341,8 @@ export class Atmosphere {
   scene: BABYLON.Scene;
   refs: AtmosphereRefs;
   preset: WeatherPreset;
+  /** key of the preset that is currently applied */
+  activeKey: WeatherKey = 'golden';
   sunDir = new BABYLON.Vector3(-0.62, 0.29, -0.55).normalize();
   private dome: BABYLON.Mesh | null = null;
   private sunDisc: BABYLON.Mesh | null = null;
@@ -448,6 +510,7 @@ export class Atmosphere {
 
   /** switch to a weather preset: rebuild sky + env + lights + fog + grade */
   apply(key: WeatherKey) {
+    this.activeKey = key;
     const p = WEATHER[key];
     this.preset = p;
     const scene = this.scene;
@@ -543,6 +606,11 @@ export class Atmosphere {
   /** true while ambient occlusion should be skipped (env-map swap in flight) */
   get ssaoPaused(): boolean {
     return this.ssaoMuted;
+  }
+
+  /** re-apply the current preset (used when coming back from the showroom) */
+  refresh() {
+    this.apply(this.activeKey);
   }
 
   /** keep sky, sun and precipitation centred on the camera */

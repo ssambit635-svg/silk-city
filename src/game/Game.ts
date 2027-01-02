@@ -1,6 +1,10 @@
 import * as BABYLON from '@babylonjs/core';
 import { CAMERA, RACE, TRACK, CAR, NITRO, FEEL, RIVALS, CARS } from './config';
-import { CarSelect, type CarEntry } from './CarSelect';
+import { Shell, type ShellBridge } from './Menu';
+import { SaveStore, type Customisation } from './Save';
+import { Showroom } from './Showroom';
+import { DEALERSHIP, EVENTS, dealershipCar, type RaceEvent } from './Catalog';
+import { PARTS, SLOTS, partOption, type PartSlot } from './Customisation';
 import { World } from './World';
 import { Vehicle } from './Vehicle';
 import { Opponents } from './Opponents';
@@ -43,7 +47,26 @@ export class Game {
   private sceneScenery: Scenery | null = null;
   private quality: QualityKey = 'ultra';
   private camRig: CinematicCamera | null = null;
-  private garage: CarSelect | null = null;
+  private store = new SaveStore();
+  private showroom: Showroom | null = null;
+  private shell: Shell | null = null;
+  private shellOn = false;
+  private activeEvent: RaceEvent = EVENTS[0];
+  /** showing the front-end instead of racing: showroom camera + frozen sim */
+  private inMenu = true;
+  /** the showroom is staged well away from the circuit so nothing bleeds in */
+  private readonly stage = new BABYLON.Vector3(-1250, 0, -1250);
+  /** true while the showroom owns the grade — stops weather ticks overriding it */
+  private showroomLock = false;
+  /** world meshes hidden while the showroom is on screen */
+  private hiddenWorld: BABYLON.AbstractMesh[] = [];
+  private uiOrbitYaw = 0;
+  private uiOrbitPitch = 0.17;
+  private uiOrbitDist = 8.4;
+  private uiOrbitIdle = 0;
+  private resultsPrize = 0;
+  private eventLaps = RACE.laps;
+  private swapPending = false;
   private railMode = false;
   private camPos = new BABYLON.Vector3(-400, 8, 70);
   private debugOn = false;
@@ -61,8 +84,6 @@ export class Game {
   private orbitDist = CAMERA.orbitDist;
   private orbitIdle = 0;
   private fovNow = CAMERA.fov;
-  private speedFx = 0;
-  private speedLines: BABYLON.Mesh | null = null;
   private gameTime = 0;
   private startIndex: number;
   private playerLaps = 0;
@@ -229,14 +250,29 @@ export class Game {
       if (!this.debugOn) this.hud.setDebug(null);
     };
 
-    // vehicle selection ("garage"): the menu hands off to it, picking a card
-    // swaps the player's GLB + paint + powertrain, then start begins the race
-    this.garage = new CarSelect(
-      (c) => this.applyCar(c),
-      () => this.closeGarage(),
-      () => this.startFromGarage(),
+    // ---- front-end: persistent profile, showroom, and the shell UI -------
+    this.store.load(
+      CARS.map((c) => ({ key: c.key, paint: c.paint })),
+      (k) => k === CARS[0].key,
     );
-    document.getElementById('btn-start')?.addEventListener('click', () => this.openGarage());
+    // restore the saved settings before the first frame is composed
+    try {
+      const st = this.store.data.settings;
+      if (QUALITY_ORDER.includes(st.quality as never)) {
+        this.quality = st.quality as QualityKey;
+        this.postFx?.applyQuality(this.quality);
+      }
+      if (st.weather in WEATHER) this.setWeather(st.weather as WeatherKey);
+    } catch { /* keep defaults */ }
+
+    try {
+      this.showroom = new Showroom(this.scene);
+    } catch (err) {
+      console.warn('[horizon-x] showroom unavailable:', err);
+    }
+    this.openMenu();
+
+    document.getElementById('btn-garage')?.addEventListener('click', () => this.backToMenu());
 
     this.engine.runRenderLoop(() => {
       if (this.disposed) return;
@@ -307,47 +343,6 @@ export class Game {
     }
   }
 
-  /** procedural radial speed lines that fly in from the screen edges */
-  private buildSpeedLines() {
-    const scene = this.scene;
-    const lines = BABYLON.MeshBuilder.CreatePlane('speedLines', { width: 1, height: 1 }, scene);
-    const tex = new BABYLON.DynamicTexture('speedLinesTex', { width: 512, height: 512 }, scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
-    ctx.clearRect(0, 0, 512, 512);
-    ctx.translate(256, 256);
-    for (let i = 0; i < 90; i++) {
-      const a = (i / 90) * Math.PI * 2 + Math.random() * 0.05;
-      const r0 = 150 + Math.random() * 60;
-      const r1 = 260 + Math.random() * 120;
-      const w = 1 + Math.random() * 2.5;
-      ctx.strokeStyle = `rgba(255,255,255,${0.35 + Math.random() * 0.5})`;
-      ctx.lineWidth = w;
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
-      ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
-      ctx.stroke();
-    }
-    tex.update();
-    tex.hasAlpha = true;
-    const mat = new BABYLON.StandardMaterial('speedLinesMat', scene);
-    mat.disableLighting = true;
-    mat.emissiveTexture = tex;
-    mat.opacityTexture = tex;
-    // transparent additive overlay: no lighting, no depth, fades in with speed
-    mat.alpha = 0;
-    mat.backFaceCulling = false;
-    mat.disableDepthWrite = true;
-    mat.fogEnabled = false;
-    mat.needAlphaBlending = () => true;
-    lines.material = mat;
-    lines.parent = this.camera;
-    lines.position.set(0, 0, 0.35);
-    lines.isPickable = false;
-    lines.renderingGroupId = 1;
-    lines.setEnabled(false);       // enabled only while the effect is visible
-    this.speedLines = lines;
-  }
-
   private placePlayerOnGrid() {
     // sample -4 is 8 m behind the line; the player starts with s = -8
     const idx = this.world.track.index(-4);
@@ -372,45 +367,323 @@ export class Game {
     this.hud.message('BACK ON THE GRID', 1.4);
   }
 
-  /** open the garage from the title menu */
-  private openGarage() {
-    if (!this.garage) return;
-    this.audio.unlock();
-    this.hud.showMenu(false);
-    this.garage.show();
-    // showroom framing: orbit the grid so the car fills the screen
+  /* ------------------------------------------------------------------ */
+  /* front-end: profile, showroom, shell bridge                          */
+  /* ------------------------------------------------------------------ */
+
+  /** build the shell (once) and drop the player into the showroom menu */
+  private openMenu() {
+    this.inMenu = true;
+    this.railMode = false;
+    this.started = false;
+    this.paused = false;
+    this.finished = false;
+    this.photoMode = false;
     this.camMode = 'free';
-    this.applyCamMode();
-    this.railMode = true;
+    // the car is parked in the showroom on its own turntable
+    this.stageCar();
+    try {
+      const lt = this.store.data.settings.weather;
+      void lt;
+    } catch { /* ignore */ }
+    if (!this.shell) {
+      this.shell = new Shell(this.bridge());
+      (document.getElementById('sh-start') as HTMLButtonElement | null)
+        ?.addEventListener('click', () => this.startHandler());
+      (document.getElementById('sh-prev') as HTMLButtonElement | null)
+        ?.addEventListener('click', () => this.stepCar(-1));
+      (document.getElementById('sh-next') as HTMLButtonElement | null)
+        ?.addEventListener('click', () => this.stepCar(1));
+    }
+    this.shell.show();
+    // fade the HUD out of the menu
+    document.body.classList.add('menu');
+    this.applyCarFromStore();
+    this.syncBodyMode();
   }
 
-  private closeGarage() {
-    this.garage?.hide();
-    this.railMode = false;
-    this.hud.showMenu(true);
+  /** START ENGINE from the menu: enter the current event */
+  private startHandler() {
+    const last = this.store.data.lastEvent;
+    const ev = EVENTS.find((e) => e.key === last) ?? EVENTS[0];
+    this.enterEvent(ev);
   }
 
-  private startFromGarage() {
-    this.garage?.hide();
+  private stepCar(dir: number) {
+    const owned = CARS.filter((c) => this.store.owns(c.key)).map((c) => c.key);
+    if (!owned.length) return;
+    const i = owned.indexOf(this.car.carModel === undefined ? owned[0] : this.store.data.activeCar);
+    const next = owned[(i + dir + owned.length) % owned.length];
+    this.store.data.activeCar = next;
+    this.store.commit();
+    this.applyCarFromStore();
+    this.shell?.refresh();
+  }
+
+  /** push the saved active car + customisation into the live vehicle */
+  private applyCarFromStore() {
+    const key = this.store.data.activeCar;
+    const c = CARS.find((x) => x.key === key) ?? CARS[0];
+    const custom = this.store.custom(key);
+    this.engineAudio.setProfile(POWERTRAINS[c.powertrain]);
+    this.car.custom = { ...custom };
+    if (this.car.carModel !== c.model) {
+      this.car.setModel(c.model, (custom.paint ?? c.paint) as never, c.paintMat);
+    } else {
+      this.car.carPaint = (custom.paint ?? c.paint) as never;
+      this.car.setCustomisation(custom);
+    }
+    this.applyCustomToVehicle(custom);
+  }
+
+  /** customisation + physics modifiers, applied to whichever car is loaded */
+  private applyCustomToVehicle(custom: Customisation) {
+    this.car.setCustomisation(custom);
+  }
+
+  /** the bridge the DOM shell talks to */
+  private bridge(): ShellBridge {
+    const store = this.store;
+    const self = this;
+    return {
+      profile: {
+        credits: () => store.data.credits,
+        addCredits: (n) => store.addCredits(n),
+        owns: (k) => store.owns(k),
+        activeCar: () => store.data.activeCar,
+        setActiveCar: (k) => {
+          if (!store.owns(k)) return;
+          store.data.activeCar = k;
+          store.commit();
+          self.applyCarFromStore();
+        },
+        custom: (k) => store.custom(k),
+        setCustom: (k, patch) => {
+          store.setCustom(k, patch);
+          if (k === store.data.activeCar) self.applyCarFromStore();
+        },
+        buy: (k) => {
+          const d = dealershipCar(k);
+          if (!d) return false;
+          if (store.data.wins < d.unlockWins) return false;
+          const ok = store.buyCar(k, d.price);
+          if (ok) {
+            store.data.activeCar = k;
+            store.commit();
+            self.applyCarFromStore();
+          }
+          return ok;
+        },
+        buyPart: (k, slot, option) => {
+          const o = partOption(slot, option);
+          const ok = store.buyPart(k, slot, option, o.price);
+          if (ok) {
+            self.applyCarFromStore();
+            self.shell?.refresh();
+          }
+          return ok;
+        },
+        ownedParts: (k) => {
+          const out: Record<string, string[]> = {};
+          for (const id of store.parts(k)) {
+            const [slot, option] = id.split(':');
+            (out[slot] ??= []).push(option);
+          }
+          return out;
+        },
+        grantPart: (k, slot, option) => store.grantPart(k, slot, option),
+        lastEvent: () => store.data.lastEvent,
+        setLastEvent: (k) => {
+          store.data.lastEvent = k;
+          store.commit();
+        },
+        wins: () => store.data.wins,
+        recordWin: () => store.addWins(1),
+        bestLap: () => store.data.bestLap,
+        setBestLap: (t) => {
+          if (store.data.bestLap === null || t < store.data.bestLap) {
+            store.data.bestLap = t;
+            store.commit();
+          }
+        },
+        settings: () => store.data.settings,
+        setSetting: (k, v) => {
+          const st = store.data.settings as unknown as Record<string, string | boolean>;
+          st[k] = v;
+          store.commit();
+          self.applySettings();
+        },
+        wipe: () => {
+          store.wipe(CARS.map((c) => ({ key: c.key, paint: c.paint })), (k) => k === CARS[0].key);
+          self.applyCarFromStore();
+        },
+      },
+      previewCar: (key) => {
+        if (store.data.activeCar !== key) {
+          store.data.activeCar = key;
+          store.commit();
+        }
+        this.applyCarFromStore();
+        this.ensureShowroomSpot();
+      },
+      enterEvent: (ev) => this.enterEvent(ev),
+      showroom: (on) => {
+        if (on) this.showroom?.activate(this.stage);
+        else this.showroom?.deactivate();
+      },
+      setLighting: (i) => {
+        this.showroom?.setLighting(i);
+        this.applyShowroomGrade();
+      },
+      lightingIndex: () => this.showroom?.lightingIndex ?? 0,
+      setSpin: (v) => this.showroom?.setSpinTarget(v),
+      sfx: (kind) => this.playUiSfx(kind),
+      story: async () => { /* reserved: intro cinematic */ },
+    };
+  }
+
+  /** park the car on the showroom turntable, far from the race world */
+  private stageCar() {
+    this.car.reset(this.stage.x, this.stage.z, Math.PI * 0.85);
+    this.showroom?.activate(this.stage);
+    this.camPos.set(this.stage.x + 6, 2.1, this.stage.z + 6);
+    this.uiOrbitYaw = 0.7;
+    this.uiOrbitPitch = 0.2;
+    this.uiOrbitDist = 7.4;
+    // darker, moodier grade so the softboxes and the car read as the only light
+    if (this.showroom) {
+      const lp = this.showroom.lighting;
+      this.pipeline.imageProcessing.exposure = lp.exposure;
+      this.pipeline.imageProcessing.contrast = lp.contrast;
+      this.pipeline.imageProcessing.vignetteWeight = lp.vignette;
+      this.scene.fogDensity = lp.fog;
+      this.scene.fogColor = new BABYLON.Color3(lp.fogColor[0], lp.fogColor[1], lp.fogColor[2]);
+      // the showroom owns the frame: kill the race sky dome, clouds and sun so
+      // only the stage, the softboxes and the car are in shot
+      try {
+        // (the sky, clouds and the whole circuit are hidden by
+        //  hideWorldForShowroom(); nothing else is toggled here)
+        this.pipeline.bloomEnabled = false;
+        // kill the sky's IBL so the floor is not mirroring the race panorama
+        (this.scene as unknown as { environmentIntensity: number }).environmentIntensity = 0.28;
+        this.scene.clearColor = new BABYLON.Color4(
+          lp.top[0] * 0.35, lp.top[1] * 0.35, lp.top[2] * 0.35, 1,
+        );
+      } catch { /* ignore */ }
+    }
+    this.applyAtmoPaused(true);
+    this.hideWorldForShowroom();
+    // keep the weather cycle from clobbering the showroom grade
+    this.showroomLock = true;
+  }
+
+  /**
+   * Hide everything that belongs to the circuit so the showroom stage is the
+   * only set in shot: the car, the turntable, the backdrop and the softboxes
+   * are all that stay visible.
+   */
+  private hideWorldForShowroom() {
+    const keep = new Set<BABYLON.AbstractMesh>(this.showroom?.root.getChildMeshes() ?? []);
+    for (const m of this.car.root.getChildMeshes(false)) keep.add(m);
+    keep.add(this.car.root as unknown as BABYLON.AbstractMesh);
+    const hidden: BABYLON.AbstractMesh[] = [];
+    for (const m of this.scene.meshes) {
+      if (!m.isEnabled()) continue;
+      if (keep.has(m)) continue;
+      m.setEnabled(false);
+      hidden.push(m);
+    }
+    this.hiddenWorld = hidden;
+  }
+
+  private restoreWorldAfterShowroom() {
+    for (const m of this.hiddenWorld) m.setEnabled(true);
+    this.hiddenWorld = [];
+  }
+
+  /** hide the race world's sky/sun/IBL for the duration of the showroom */
+  private applyAtmoPaused(on: boolean) {
+    try {
+      const sun = this.scene.getLightByName('sun');
+      const hemi = this.scene.getLightByName('hemi');
+      if (sun) sun.setEnabled(!on);
+      if (hemi) hemi.setEnabled(!on);
+      if (on) {
+        this.pipeline.imageProcessing.exposure = this.showroom?.lighting.exposure ?? 1.02;
+      }
+    } catch { /* ignore */ }
+  }
+
+  /** the race HUD is hidden while the front-end is on screen */
+  private syncBodyMode() {
+    document.body.classList.toggle('menu', this.inMenu);
+  }
+
+  /** put the parked car inside the showroom if it is not already there */
+  private ensureShowroomSpot() {
+    if (!this.inMenu) return;
+    this.stageCar();
+  }
+
+  private applyShowroomGrade() {
+    const lp = this.showroom?.lighting;
+    if (!lp) return;
+    const ip = this.pipeline.imageProcessing;
+    ip.exposure = lp.exposure;
+    ip.contrast = lp.contrast;
+    ip.vignetteWeight = lp.vignette;
+    try {
+      ip.colorCurves && (ip.colorCurves.globalSaturation = (lp.saturation - 1) * 100);
+    } catch { /* ignore */ }
+  }
+
+  private playUiSfx(kind: 'click' | 'hover' | 'buy' | 'deny') {
+    try {
+      if (kind === 'click') this.audio.chime();
+      else if (kind === 'buy') this.audio.win();
+      else if (kind === 'deny') this.audio.crash(0.2);
+    } catch { /* audio not unlocked yet */ }
+  }
+
+  /** push saved settings into the live systems */
+  private applySettings() {
+    const st = this.store.data.settings;
+    if (QUALITY_ORDER.includes(st.quality as never)) {
+      this.quality = st.quality as QualityKey;
+      this.postFx?.applyQuality(this.quality);
+    }
+    if (st.weather in WEATHER) this.setWeather(st.weather as WeatherKey);
+    this.audio.setMusicEnabled?.(st.music);
+  }
+
+  /** start a championship event (from the events screen or START ENGINE) */
+  private enterEvent(ev: RaceEvent) {
+    this.activeEvent = ev;
+    this.store.data.lastEvent = ev.key;
+    this.store.commit();
+    this.shell?.hide();
+    this.inMenu = false;
     this.railMode = false;
+    this.showroom?.deactivate();
+    this.showroomLock = false;
+    this.restoreWorldAfterShowroom();
+    this.applyAtmoPaused(false);
+    (this.scene as unknown as { environmentIntensity: number }).environmentIntensity = 1;
+    this.pipeline.bloomEnabled = true;
+    this.atmo?.refresh();
+    this.syncBodyMode();
+    document.body.classList.remove('menu');
+    this.postFx?.setDof(false);
+    // event weather + rival strength
+    if (ev.weather in WEATHER) this.setWeather(ev.weather as WeatherKey);
+    this.opponents.setSkill(ev.aiSkill);
+    this.eventLaps = ev.laps;
+    this.resultsPrize = ev.prize;
+    this.resetToGrid();
     this.camMode = 'chase';
     this.applyCamMode();
     this.start();
-  }
-
-  /** load the selected car into the player slot */
-  private applyCar(c: CarEntry) {
-    this.engineAudio.setProfile(POWERTRAINS[c.powertrain]);
-    if (this.car.carModel === c.model) {
-      // same GLB, maybe a different paint: just recolour
-      if (this.car.carPaint !== c.paint) {
-        this.car.carPaint = c.paint;
-        this.car.setModel(c.model, c.paint, c.paintMat);
-      }
-    } else {
-      this.car.setModel(c.model, c.paint, c.paintMat);
-    }
-    this.hud.message(`${c.label} · ${c.sub}`, 1.6);
+    this.hud.message(`${ev.name} · ${ev.laps} LAPS`, 2.4);
   }
 
   private start() {
@@ -419,7 +692,7 @@ export class Game {
     this.audio.startMusic();
     this.started = true;
     this.intro = 3.4;
-    this.hud.showMenu(false);
+    document.body.classList.remove('menu');
     this.hud.message('3', 1.0);
     this.raceTime = 0;
   }
@@ -457,6 +730,23 @@ export class Game {
     if (this.paused) this.audio.stopMusic();
     else this.audio.startMusic();
   }
+
+  /** leave the race and go back to the showroom (pause panel button) */
+  private backToMenu() {
+    if (!this.started) return;
+    this.paused = false;
+    document.getElementById('pausepanel')?.classList.add('hidden');
+    this.started = false;
+    this.finished = false;
+    this.photoMode = false;
+    document.body.classList.remove('photo');
+    this.postFx?.setDof(false);
+    this.audio.stopMusic();
+    this.openMenu();
+  }
+
+  /** expose the shell to the tooling/debug console */
+  get shellUi(): Shell | null { return this.shell; }
 
   /** switch weather preset at runtime (key: 1..5) */
   setWeather(key: WeatherKey) {
@@ -524,7 +814,7 @@ export class Game {
   }
 
   /** end-of-race results panel: position, total time, best lap, lap list */
-  private showResults(position: number) {
+  private showResults(position: number, prize = 0) {
     const total = this.raceTime;
     const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
     const laps = this.lapTimes.map((t, i) => `<div class="rrow"><span>LAP ${i + 1}</span><b>${fmt(t)}</b></div>`).join('');
@@ -546,7 +836,7 @@ export class Game {
           ${rows}
         </div>
       </div>
-      <div class="rfoot">Press <b>R</b> to race again · <b>F</b> photo mode</div>`;
+      <div class="rfoot">${prize > 0 ? `PRIZE <b>₡ ${prize.toLocaleString('en-US')}</b> · ` : ''}Press <b>R</b> to race again · <b>Esc</b> for the garage</div>`;
     this.hud.setResults(html);
   }
 
@@ -592,12 +882,12 @@ export class Game {
     this.world.updateClouds(dt);
     this.crashCooldown = Math.max(0, this.crashCooldown - dt);
 
-    if (!this.started) {
-      // menu: slow orbit around the grid
-      const a = this.elapsed * 0.14;
-      const c = this.world.track.samples[this.startIndex];
-      this.camera.position.set(c.x + Math.cos(a) * 24 - 8, 9, c.z + Math.sin(a) * 24);
-      this.camera.setTarget(new BABYLON.Vector3(c.x, 1.2, c.z));
+    if (this.inMenu || !this.started) {
+      // ---- showroom / front-end: the car is parked, the camera orbits it ----
+      this.updateMenuCamera(dt);
+      this.showroom?.update(dt);
+      this.sceneScenery?.update(dt, this.car.pos, 0);
+      this.atmo?.update(dt, this.camera.position);
       this.opponents.update(0, { pos: this.car.pos, vel: this.car.vel, yaw: this.car.yaw });
       return;
     }
@@ -680,7 +970,6 @@ export class Game {
     this.updateCamera(dt);
     this.world.followCar(this.car.pos);
     this.atmo?.update(dt, this.camera.position);
-    this.updateSpeedFx(dt);
 
     // ---- Phase 4: cinematic post + environmental animation --------------
     const speed01 = Math.min(1, Math.abs(this.car.speed) / CAMERA.maxSpeedRef);
@@ -694,15 +983,22 @@ export class Game {
     });
     this.updateEngineAudio(dt, drive);
 
-    // close the results panel after a few seconds and head back to the grid
+    // close the results panel after a few seconds and head back to the showroom
     if (this.resultsShown && Date.now() > this.resultsAt) {
+      this.resultsShown = false;
+      this.finished = false;
+      this.paused = false;
+      this.camMode = 'free';
+      this.postFx?.setDof(false);
       this.resetToGrid();
+      this.openMenu();
+      return;
     }
 
     // HUD
     const gear = this.car.speed < -0.5 ? 'R' : 'D';
     this.hud.setSpeed(this.car.speedKmh, gear, this.car.rpm);
-    this.hud.setRace(this.playerLaps + 1, RACE.laps, this.playerPosition(), this.opponents.cars.length + 1);
+    this.hud.setRace(this.playerLaps + 1, this.eventLaps, this.playerPosition(), this.opponents.cars.length + 1);
     this.hud.setTime(this.raceTime);
     this.hud.setNitro(this.car.nitro, this.car.boosting);
     this.audio.update(this.car.rpm, Math.min(1, this.car.speedKmh / 240), drive.throttle);
@@ -744,16 +1040,26 @@ export class Game {
     this.lapTimes.push(lapTime);
     if (this.bestLap === 0 || lapTime < this.bestLap) this.bestLap = lapTime;
     this.lastLapTime = this.raceTime;
-    if (this.playerLaps >= RACE.laps) {
+    if (this.playerLaps >= this.eventLaps) {
       this.finished = true;
       const pos = this.playerPosition();
       this.hud.message(pos === 1 ? 'WINNER! P1' : `FINISHED P${pos}`, 5);
       this.audio.win();
-      this.showResults(pos);
+      // prize money scales with the finishing position
+      const factor = pos === 1 ? 1 : pos === 2 ? 0.6 : pos === 3 ? 0.35 : 0.15;
+      const prize = Math.round(this.resultsPrize * factor);
+      this.shell?.award(prize, pos === 1, this.bestLap > 0 ? this.bestLap : null);
+      this.showResults(pos, prize);
+      // hand the camera to the cinematic replay sweep while the results are up
+      this.camMode = 'replay';
+      this.camRig?.setMode('replay', {
+        pos: this.car.pos, forward: this.car.forward(), speed: 0, boosting: 0,
+        drifting: false, offTrack: false, yaw: this.car.yaw,
+      });
       this.resultsAt = Date.now() + FEEL.resultsHold * 1000;
       this.resultsShown = true;
     } else {
-      this.hud.message(`LAP ${this.playerLaps + 1} / ${RACE.laps}  ·  ${lapTime.toFixed(2)}s`, 2.2);
+      this.hud.message(`LAP ${this.playerLaps + 1} / ${this.eventLaps}  ·  ${lapTime.toFixed(2)}s`, 2.2);
       this.audio.chime();
     }
   }
@@ -797,20 +1103,32 @@ export class Game {
     this.camera.setTarget(lookAt);
   }
 
-  /** radial speed lines around the screen edge + nitro colour flare */
-  private updateSpeedFx(dt: number) {
-    this.speedFx = BABYLON.Scalar.Lerp(this.speedFx, this.car.boostAmount, Math.min(1, dt * 6));
-    if (!this.speedLines) return;
-    const mat = this.speedLines.material as BABYLON.StandardMaterial | null;
-    if (!mat) return;
-    const speed01 = Math.min(1, Math.abs(this.car.speed) / CAR.maxSpeed);
-    const intensity = Math.max(0, speed01 - 0.55) * 0.9 + this.speedFx * 0.85;
-    mat.alpha = Math.min(0.42, Math.max(0, intensity) * 0.5);
-    mat.emissiveColor = new BABYLON.Color3(0.82, 0.88, 1.0);
-    this.speedLines.rotation.z += dt * (1.5 + speed01 * 2.5 + this.speedFx * 6);
-    // hide the quad entirely when there is nothing to show, so it can never
-    // wash out the frame
-    this.speedLines.setEnabled(mat.alpha > 0.02);
+  /** showroom camera: slow orbit around the parked car, drag to look */
+  private updateMenuCamera(dt: number) {
+    const car = this.car;
+    // the player can drag to spin around the car and use the wheel to zoom
+    const orb = this.input.takeOrbit();
+    if (Math.abs(orb.yaw) > 0 || Math.abs(orb.pitch) > 0 || Math.abs(orb.zoom) > 0) {
+      this.uiOrbitYaw += orb.yaw;
+      this.uiOrbitPitch = Math.max(0.02, Math.min(0.85, this.uiOrbitPitch + orb.pitch));
+      this.uiOrbitDist = Math.max(4.2, Math.min(14, this.uiOrbitDist + orb.zoom));
+      this.uiOrbitIdle = 0;
+    } else {
+      this.uiOrbitIdle += dt;
+    }
+    // gentle turntable when idle
+    if (this.uiOrbitIdle > 3) this.uiOrbitYaw += 0.11 * dt;
+    const cy = Math.cos(this.uiOrbitPitch);
+    const dist = this.uiOrbitDist;
+    const want = new BABYLON.Vector3(
+      car.pos.x + Math.sin(this.uiOrbitYaw) * dist * cy,
+      0.9 + Math.sin(this.uiOrbitPitch) * dist,
+      car.pos.z + Math.cos(this.uiOrbitYaw) * dist * cy,
+    );
+    this.camPos = BABYLON.Vector3.Lerp(this.camPos, want, 1 - Math.exp(-6 * dt));
+    this.camera.position.copyFrom(this.camPos);
+    this.camera.setTarget(new BABYLON.Vector3(car.pos.x, 0.82, car.pos.z));
+    this.camera.fov = (46 * Math.PI) / 180;
   }
 
   dispose() {

@@ -1,6 +1,10 @@
 import * as BABYLON from '@babylonjs/core';
 import { CAR, TRACK, RACE, NITRO, CAMERA } from '../src/game/config';
 import { CinematicCamera } from '../src/game/Cameras';
+import { physicsMods, PARTS, SLOTS, partOption } from '../src/game/Customisation';
+import { migrate, DEFAULT_CUSTOM, type Customisation } from '../src/game/Save';
+import { DEALERSHIP, EVENTS } from '../src/game/Catalog';
+import { SHOWROOM_PRESETS } from '../src/game/Showroom';
 import { Track } from '../src/game/Track';
 
 let failures = 0;
@@ -109,6 +113,44 @@ console.log(failures === 0 ? `physics: ALL PASS (${passes})` : `physics: ${failu
   step(30);
   check('the mouse can also swing the camera to the other side', Math.abs(wrap(bearing() - before + 1.1)) < 0.15,
     `${(((bearing() - before) * 180) / Math.PI).toFixed(0)}°`);
+}
+
+
+// --- customisation + dealership + save --------------------------------------
+{
+  const stock: Customisation = { ...DEFAULT_CUSTOM };
+  const m0 = physicsMods(stock);
+  check('stock parts leave the physics untouched',
+    m0.powerMul === 1 && m0.gripMul === 1 && m0.massMul === 1 && m0.dragMul === 1,
+    `power x${m0.powerMul}, grip x${m0.gripMul}`);
+
+  const race: Customisation = {
+    ...DEFAULT_CUSTOM, wheel: 'carbon', spoiler: 'race', splitter: 'track',
+    exhaust: 'race', interior: 'stripped', decal: 'livery',
+  };
+  const m1 = physicsMods(race);
+  check('race parts actually change the car', m1.powerMul > 1.05 && m1.gripMul > 1.1 && m1.massMul < 1,
+    `power x${m1.powerMul.toFixed(2)}, grip x${m1.gripMul.toFixed(2)}, mass x${m1.massMul.toFixed(2)}`);
+  check('every customisation slot has options', SLOTS.every((s) => PARTS[s.slot].length >= 3),
+    `${SLOTS.length} slots`);
+
+  const garbage = migrate({ credits: -50, cars: { stingray: { custom: { paint: 'nonsense' } } }, wins: 'lots' },
+    [{ key: 'stingray', paint: 'red' }, { key: 'carx', paint: 'cyan' }], (k) => k === 'stingray');
+  check('a corrupted save still boots', garbage.credits === 0 && garbage.wins === 0
+    && garbage.cars.stingray.custom.paint === 'red' && garbage.cars.carx.owned === false,
+    `paint ${garbage.cars.stingray.custom.paint}`);
+  check('the starter car is always owned', garbage.cars.stingray.owned === true);
+
+  check('dealership has 4 cars with rising prices', DEALERSHIP.length === 4
+    && DEALERSHIP[0].price === 0 && DEALERSHIP[3].price > DEALERSHIP[2].price,
+    DEALERSHIP.map((d) => d.price).join(' / '));
+  check('events have escalating prizes', EVENTS.length >= 4
+    && EVENTS[3].prize > EVENTS[0].prize && EVENTS.every((e) => e.laps >= 3),
+    `${EVENTS.length} events`);
+  check('showroom has lighting presets', SHOWROOM_PRESETS.length >= 4
+    && SHOWROOM_PRESETS.every((p) => p.exposure > 0 && p.keyIntensity > 0),
+    SHOWROOM_PRESETS.map((p) => p.key).join(', '));
+  check('part prices are sane', partOption('spoiler', 'race').price > partOption('spoiler', 'lip').price);
 }
 
 

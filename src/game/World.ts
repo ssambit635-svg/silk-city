@@ -1,7 +1,7 @@
 import * as BABYLON from '@babylonjs/core';
 import { TRACK, WORLD, CAMERA } from './config';
 import { Track } from './Track';
-import { asphaltSet, grassSet, pbr } from './Materials';
+import { asphaltSet, flatPbr, grassSet, pbr } from './Materials';
 
 /*
  * Horizon X circuit world.
@@ -39,6 +39,8 @@ export class World {
   constructor(scene: BABYLON.Scene) {
     this.scene = scene;
     this.track = new Track();
+    // rain system reads the centre-line for puddle placement
+    (globalThis as { __track?: unknown }).__track = this.track;
     this.wallOffset = TRACK.width / 2 + TRACK.kerb + TRACK.runOff;
     this.buildSky();
     this.buildGround();
@@ -206,17 +208,71 @@ export class World {
       ctx.fillStyle = `rgba(14,14,16,${0.25 + Math.random() * 0.25})`;
       ctx.fillRect(x, y, pw, ph);
     }
-    // rubber skid marks (long dark streaks along the racing line)
-    for (let i = 0; i < 40; i++) {
-      const y = H * (0.25 + Math.random() * 0.5);
-      const len = 80 + Math.random() * 300;
-      const x = Math.random() * W;
-      ctx.strokeStyle = `rgba(8,8,9,${0.1 + Math.random() * 0.2})`;
-      ctx.lineWidth = 2 + Math.random() * 5;
+    // ---- micro-cracks: a cellular fracture web, plus a few long cracks ------
+    for (let i = 0; i < 340; i++) {
+      let x = Math.random() * W;
+      let y = Math.random() * H;
+      let a = Math.random() * Math.PI;
+      ctx.strokeStyle = `rgba(10,10,12,${0.16 + Math.random() * 0.3})`;
+      ctx.lineWidth = 0.6 + Math.random() * 0.9;
       ctx.beginPath();
       ctx.moveTo(x, y);
-      ctx.lineTo(x + len, y + (Math.random() - 0.5) * 14);
+      const segs = 2 + Math.floor(Math.random() * 5);
+      for (let k = 0; k < segs; k++) {
+        a += (Math.random() - 0.5) * 1.2;
+        x += Math.cos(a) * (6 + Math.random() * 28);
+        y += Math.sin(a) * (6 + Math.random() * 28);
+        ctx.lineTo(x, y);
+      }
       ctx.stroke();
+    }
+
+    // ---- rubber: dense lapped skid marks laid down along the racing line -----
+    // (real circuits are nearly black where the rubber builds up)
+    const rubberBand = (yC: number, spread: number, bands: number) => {
+      for (let i = 0; i < bands; i++) {
+        const y = yC + (Math.random() - 0.5) * spread;
+        const len = 60 + Math.random() * 420;
+        const x = Math.random() * W;
+        const dark = 0.7 + Math.random() * 0.9;
+        ctx.strokeStyle = `rgba(${Math.round(6 * dark)},${Math.round(6 * dark)},${Math.round(7 * dark)},${0.12 + Math.random() * 0.3})`;
+        ctx.lineWidth = 1.5 + Math.random() * 6.5;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.bezierCurveTo(
+          x + len * 0.33, y + (Math.random() - 0.5) * 16,
+          x + len * 0.66, y + (Math.random() - 0.5) * 16,
+          x + len, y + (Math.random() - 0.5) * 18,
+        );
+        ctx.stroke();
+      }
+    };
+    rubberBand(H * 0.32, 40, 70);   // left rubber line
+    rubberBand(H * 0.68, 40, 70);   // right rubber line
+    rubberBand(H * 0.5, 120, 40);   // centre scatter
+    // heavy braking-zone rubber patches
+    for (let i = 0; i < 16; i++) {
+      const x = Math.random() * W;
+      const y = H * (0.18 + Math.random() * 0.64);
+      const g2 = ctx.createLinearGradient(x, y, x + 140, y);
+      g2.addColorStop(0, 'rgba(4,4,5,0)');
+      g2.addColorStop(0.4, 'rgba(4,4,5,0.42)');
+      g2.addColorStop(1, 'rgba(4,4,5,0)');
+      ctx.fillStyle = g2;
+      ctx.fillRect(x, y - 12 - Math.random() * 10, 140, 24 + Math.random() * 20);
+    }
+    // oil drips / coolant stains in the middle of the lane
+    for (let i = 0; i < 26; i++) {
+      const x = Math.random() * W;
+      const y = Math.random() * H;
+      const r = 3 + Math.random() * 12;
+      const g3 = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g3.addColorStop(0, 'rgba(2,2,3,0.45)');
+      g3.addColorStop(1, 'rgba(2,2,3,0)');
+      ctx.fillStyle = g3;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
     }
     // concrete seams across the track every ~24 m
     ctx.strokeStyle = 'rgba(160,160,168,0.08)';
@@ -289,7 +345,7 @@ export class World {
     const road = this.ribbon('trackAsphalt', -hw, hw, 0.01, 1 / 17, 1);
     // PBR asphalt: albedo + normal + roughness maps, reacts to the sun + IBL
     const set = asphaltSet(scene);
-    const mat = pbr(scene, 'trackMat', set, { metallic: 0.0, roughness: 0.92, bumpLevel: 0.75 });
+    const mat = pbr(scene, 'trackMat', set, { metallic: 0.0, roughness: 0.92, bumpLevel: 1.35 });
     mat.backFaceCulling = false;
     mat.environmentIntensity = 0.55;
     road.material = mat;
@@ -318,6 +374,77 @@ export class World {
     return tex;
   }
 
+  /** packed gravel: grey stones of every size with darker gaps between them */
+  private gravelTexture(): BABYLON.DynamicTexture {
+    const scene = this.scene;
+    const W = 512;
+    const H = 512;
+    const tex = new BABYLON.DynamicTexture('gravelTex', { width: W, height: H }, scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.fillStyle = '#4a463d';
+    ctx.fillRect(0, 0, W, H);
+    for (let i = 0; i < 9000; i++) {
+      const r = 1 + Math.random() * 4.5;
+      const v = 96 + Math.floor(Math.random() * 90);
+      const warm = 0.94 + Math.random() * 0.12;
+      ctx.fillStyle = `rgb(${Math.round(v * warm)},${Math.round(v * 0.97)},${Math.round(v * 0.88)})`;
+      ctx.beginPath();
+      ctx.ellipse(Math.random() * W, Math.random() * H, r, r * (0.6 + Math.random() * 0.6),
+        Math.random() * Math.PI, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // shadow pockets between stones
+    for (let i = 0; i < 1200; i++) {
+      ctx.fillStyle = `rgba(20,18,15,${0.15 + Math.random() * 0.3})`;
+      ctx.beginPath();
+      ctx.arc(Math.random() * W, Math.random() * H, 1 + Math.random() * 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    tex.update();
+    tex.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
+    tex.anisotropicFilteringLevel = 4;
+    return tex;
+  }
+
+  /** skip the pebbles in software rendering — 600 instances of nothing is not worth it */
+  private buildLooseGravel() {
+    const scene = this.scene;
+    const samples = this.track.samples;
+    const n = samples.length;
+    const hw = TRACK.width / 2;
+    const k = TRACK.kerb;
+    const pebble = BABYLON.MeshBuilder.CreateIcoSphere('gravelPebble', { radius: 0.055, subdivisions: 1 }, scene);
+    pebble.material = flatPbr(scene, 'gravelPebbleMat', [0.46, 0.44, 0.40], 0.0, 0.95);
+    pebble.isPickable = false;
+    pebble.receiveShadows = true;
+    const COUNT = 620;
+    pebble.registerInstancedBuffer('color', 4);
+    pebble.instancedBuffers.color = new BABYLON.Color4(1, 1, 1, 1);
+    pebble.setEnabled(false);
+    for (let i = 0; i < COUNT; i++) {
+      const idx = Math.floor(Math.random() * n);
+      const s = samples[idx];
+      // densest at the shoulder, fading towards the racing line
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const bias = Math.pow(Math.random(), 2.2);
+      const lat = (hw + k + bias * 3.2) * side;
+      const jitter = 0.45;
+      const inst = pebble.createInstance(`pebble_${i}`);
+      inst.position.set(
+        s.x + s.nx * lat + (Math.random() - 0.5) * jitter,
+        0.014 + Math.random() * 0.02,
+        s.z + s.nz * lat + (Math.random() - 0.5) * jitter,
+      );
+      const sc = 0.5 + Math.pow(Math.random(), 1.5) * 1.7;
+      inst.scaling.set(sc, sc, sc);
+      inst.rotation.y = Math.random() * Math.PI * 2;
+      inst.isPickable = false;
+      const t = 0.72 + Math.random() * 0.4;
+      inst.instancedBuffers.color = new BABYLON.Color4(t, t * 0.98, t * 0.94, 1);
+    }
+  }
+
   private buildKerbsAndRunOff() {
     const scene = this.scene;
     const hw = TRACK.width / 2;
@@ -334,15 +461,28 @@ export class World {
     const kL = this.ribbon('kerbL', -hw - k, -hw, 0.012, 1 / 3, 1);
     kL.material = kerbMat;
 
-    // run-off: gravel-grey strip outside the kerbs
+    // run-off: packed gravel with loose stones scattered over it
+    const gravelTex = this.gravelTexture();
     const runMat = new BABYLON.StandardMaterial('runOffMat', scene);
-    runMat.diffuseColor = new BABYLON.Color3(0.32, 0.31, 0.28);
-    runMat.specularColor = new BABYLON.Color3(0.02, 0.02, 0.02);
+    runMat.diffuseTexture = gravelTex;
+    runMat.bumpTexture = gravelTex;
+    runMat.bumpTexture.level = 1.1;
+    runMat.diffuseColor = new BABYLON.Color3(0.86, 0.84, 0.78);
+    runMat.specularColor = new BABYLON.Color3(0.03, 0.03, 0.03);
     runMat.backFaceCulling = false;
-    const rR = this.ribbon('runOffR', hw + k, hw + k + run, 0.008, 1 / 12, 1);
+    const rR = this.ribbon('runOffR', hw + k, hw + k + run, 0.008, 1 / 9, 1);
     rR.material = runMat;
-    const rL = this.ribbon('runOffL', -hw - k - run, -hw - k, 0.008, 1 / 12, 1);
+    const rL = this.ribbon('runOffL', -hw - k - run, -hw - k, 0.008, 1 / 9, 1);
     rL.material = runMat;
+
+    // loose gravel that has spilled onto the kerb / asphalt edge: instanced
+    // pebbles, densest right at the shoulder and thinning out towards the
+    // racing line so the edge of the track is never a razor-straight seam.
+    try {
+      this.buildLooseGravel();
+    } catch (err) {
+      console.warn('[horizon-x] loose gravel unavailable:', err);
+    }
 
     this.buildEdgeMarkers();
   }

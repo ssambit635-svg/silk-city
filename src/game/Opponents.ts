@@ -31,6 +31,7 @@ export interface Opponent {
   finishTime: number;
   /** AI personality */
   skill: number;
+  baseSkill: number;
   lineBias: number;
   /** crash state */
   crashSpin: number;
@@ -100,6 +101,7 @@ export class Opponents {
       finished: false,
       finishTime: 0,
       skill: 0.92 + (i % 3) * 0.035,
+      baseSkill: 0.92 + (i % 3) * 0.035,
       lineBias: (i % 2 === 0 ? -1 : 1) * (2.2 + (i % 3) * 1.1),
       crashSpin: 0,
       crashVel: new BABYLON.Vector3(),
@@ -107,6 +109,11 @@ export class Opponents {
       wheelSpin: 0,
       name: l[0].toUpperCase(),
     };
+  }
+
+  /** event difficulty: scales every rival's pace multiplier */
+  setSkill(mul: number) {
+    for (const car of this.cars) car.skill = Math.max(0.6, Math.min(1.25, car.baseSkill * mul));
   }
 
   /** called by Game once the Corvette GLB is loaded */

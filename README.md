@@ -103,30 +103,32 @@ Screenshots: `docs/screenshots/phase4/`. QA report: `docs/phase4-report.md`.
 - **Pause / photo mode / procedural music** — `Esc` or `P` pauses, `F` freezes into a 360 photo-mode orbit, `M` toggles a generated synthwave loop.
 - **Instanced scenery** — 340 trees and 220 bushes render as 3 GPU instances instead of ~560 individual meshes.
 
+## Front-end
+
+The game now opens on a **showroom main menu**: the active car sits on a lit
+turntable (drag to orbit, wheel to zoom) with credit balance and your garage
+inventory on screen.
+
+| Screen | What you can do |
+|---|---|
+| **Garage** | Spec sheet that recalculates from the parts fitted, 4 showroom lighting presets, owned-car list |
+| **Customisation** | 8 slots × 3–8 parts — paint, wheels, rim finish, spoiler, splitter, exhaust, decals, interior. Parts are real geometry/material swaps on the live model; performance parts change the physics |
+| **Events** | 4 championship rounds (laps, rivals, weather, prize, unlock requirement) |
+| **Car Collection** | Owned / locked inventory |
+| **Dealership** | 4 cars with specs, prices, credit balance and win-based unlocks |
+| **Settings** | Graphics preset, weather, music, engine/SFX, best lap, wins, reset save |
+
+Progress is saved to `localStorage` (credits, cars, customisation, purchased
+parts, wins, best lap, settings) and restored on boot.
+
 ## Controls
-
-| Key | Action |
-| --- | --- |
-| `W` / `↑` | Accelerate |
-| `S` / `↓` | Brake / reverse |
-| `A` `D` / `←` `→` | Steer |
-| `Space` | Handbrake (drift) |
-| **double-tap `Space`** | **NITRO boost** (exhaust flames + FOV kick + speed lines) |
-| `C` | Camera: **chase → 360 orbit → far → hood** |
-| **drag the mouse** (any camera) | Look around — the main camera swings around the car and recentres when you let go. Wheel zooms in the 360 cam (slow turntable when idle) |
-| `R` | Back to the grid |
-| `` ` `` | Debug overlay |
-
-Touch devices get GAS / BRK / DRIFT / NITRO / CAM buttons plus drag-to-orbit.
-
-Touch controls appear automatically on touch devices.
 
 ## Run
 
 ```bash
 npm install
 npm run dev      # http://localhost:5173
-npm test         # track + physics + camera checks (26 assertions)
+npm test         # track + physics + camera + save/dealer checks (35 assertions)
 npm run build    # type-check + production bundle
 ```
 

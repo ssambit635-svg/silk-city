@@ -20,8 +20,9 @@ export class HUD {
   private msgUntil = 0;
   private time = 0;
 
+  /** the front-end shell owns the menu now; this just bows the race HUD out */
   showMenu(show: boolean) {
-    el('menuov').classList.toggle('hidden', !show);
+    document.body.classList.toggle('menu', show);
   }
 
   setSpeed(kmh: number, gear: string, rpm: number) {

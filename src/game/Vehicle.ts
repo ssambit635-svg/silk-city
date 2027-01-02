@@ -6,6 +6,9 @@ import type { CarPaintName } from './CarMaterials';
 import { CarLights } from './CarLights';
 import { CarSuspension } from './CarWheels';
 import { CarRain } from './CarRain';
+import { makeChrome, makeRim } from './CarMaterials';
+import { applyCustomisation, partOption, physicsMods, type CustomisationRefs, type PhysicsMods } from './Customisation';
+import { DEFAULT_CUSTOM, type Customisation } from './Save';
 
 /*
  * Player supercar: real Sketchfab Corvette Stingray GLB (loaded async, with a
@@ -104,6 +107,15 @@ export class Vehicle {
   carPaint: CarPaintName = 'red';
   /** name of the GLB paint material pattern to recolour (per model) */
   paintMatPattern = /^material$/i;
+
+  /** live customisation (paint, aero, exhaust, interior, decals) */
+  custom: Customisation = { ...DEFAULT_CUSTOM };
+  /** physics multipliers produced by the fitted parts (1 = stock) */
+  mods: PhysicsMods = { powerMul: 1, gripMul: 1, massMul: 1, dragMul: 1 };
+  private customRefs: CustomisationRefs = { created: [] };
+  private paintMats: BABYLON.PBRMaterial[] = [];
+  /** the GLB bodywork only — the measuring stick for bolt-on parts */
+  private fitMeshes: BABYLON.AbstractMesh[] = [];
 
   constructor(scene: BABYLON.Scene) {
     this.root = new BABYLON.TransformNode('playerCar', scene);
@@ -255,6 +267,175 @@ export class Vehicle {
   }
 
   /** load the real Corvette GLB and rig it for driving */
+  /**
+   * Build the wheel hardware the GLB left out: a machined rim face, a sidewall
+   * with radial lettering, and a tread ring. The tyre mesh stays (it carries
+   * the sidewall profile), we just re-material it and add the pieces that were
+   * missing so the wheel is not a solid black disc in a close-up.
+   */
+  private dressWheel(
+    scene: BABYLON.Scene,
+    wheelNode: BABYLON.TransformNode,
+    spin: BABYLON.TransformNode,
+    hub: BABYLON.Vector3,
+    name: string,
+  ) {
+    const side = Math.sign(hub.x) || 1;
+    const isFront = name.startsWith('wheel_F');
+    const R = this.wheelRadius; // 0.355 m
+    const rimR = R * 0.72;
+    const width = 0.30;
+
+    // --- rim barrel + face (machined forged alloy) -----------------------
+    const rimMat = makeRim(scene, `${name}_barrel`, 'forged');
+    rimMat.albedoColor = new BABYLON.Color3(0.52, 0.54, 0.58);
+    rimMat.metallic = 0.34;
+    rimMat.roughness = 0.32;
+    const barrel = BABYLON.MeshBuilder.CreateCylinder(`${name}_rimBarrel`, {
+      diameter: rimR * 2, height: width * 0.94, tessellation: 28,
+    }, scene);
+    barrel.rotation.z = Math.PI / 2;
+    barrel.parent = spin;
+    barrel.position.set(0, 0, 0);
+    barrel.material = rimMat;
+    barrel.isPickable = false;
+
+    // the outer face: a shallow disc with raised spoke blocks
+    const face = BABYLON.MeshBuilder.CreateCylinder(`${name}_rimFace`, {
+      diameter: rimR * 1.94, height: 0.02, tessellation: 28,
+    }, scene);
+    face.rotation.z = Math.PI / 2;
+    face.parent = spin;
+    face.position.set(side * (width * 0.47), 0, 0);
+    face.material = rimMat;
+    face.isPickable = false;
+    const spokeMat = makeRim(scene, `${name}_spoke`, 'forged');
+    spokeMat.albedoColor = new BABYLON.Color3(0.40, 0.42, 0.46);
+    spokeMat.roughness = 0.38;
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      const spoke = BABYLON.MeshBuilder.CreateBox(`${name}_spoke${i}`, {
+        width: 0.022, height: rimR * 1.75, depth: 0.078,
+      }, scene);
+      spoke.parent = spin;
+      spoke.position.set(side * (width * 0.5), Math.cos(a) * rimR * 0.42, Math.sin(a) * rimR * 0.42);
+      spoke.rotation.x = a;
+      spoke.rotation.z = 0;
+      spoke.rotation.y = 0;
+      spoke.material = spokeMat;
+      spoke.isPickable = false;
+    }
+    // centre cap
+    const cap = BABYLON.MeshBuilder.CreateCylinder(`${name}_cap`, {
+      diameter: rimR * 0.34, height: 0.05, tessellation: 16,
+    }, scene);
+    cap.rotation.z = Math.PI / 2;
+    cap.parent = spin;
+    cap.position.set(side * (width * 0.56), 0, 0);
+    cap.material = makeChrome(scene, `${name}_cap`);
+    cap.isPickable = false;
+
+    // --- tread ring: circumferential grooves + blocks ---------------------
+    const treadTex = this.treadTexture(scene, `${name}`);
+    const tyreMat = new BABYLON.PBRMaterial(`${name}_tyre`, scene);
+    tyreMat.albedoColor = new BABYLON.Color3(0.022, 0.022, 0.024);
+    tyreMat.metallic = 0.0;
+    tyreMat.roughness = 0.94;
+    tyreMat.bumpTexture = treadTex;
+    tyreMat.bumpTexture.level = 0.9;
+    tyreMat.environmentIntensity = 0.45;
+    tyreMat.sheen.isEnabled = true;
+    tyreMat.sheen.intensity = 0.22;
+    tyreMat.sheen.roughness = 0.75;
+    const tread = BABYLON.MeshBuilder.CreateCylinder(`${name}_tread`, {
+      diameter: R * 2, height: width * 1.02, tessellation: 32,
+    }, scene);
+    tread.rotation.z = Math.PI / 2;
+    tread.parent = spin;
+    tread.material = tyreMat;
+    tread.isPickable = false;
+
+    // --- sidewall: lettered rubber ring on the outer face -----------------
+    const swTex = this.sidewallTexture(scene, `${name}`);
+    const swMat = new BABYLON.PBRMaterial(`${name}_sidewall`, scene);
+    swMat.albedoTexture = swTex;
+    swMat.metallic = 0;
+    swMat.roughness = 0.82;
+    swMat.bumpTexture = treadTex;
+    swMat.bumpTexture.level = 0.25;
+    const sw = BABYLON.MeshBuilder.CreateTorus(`${name}_sidewallRing`, {
+      diameter: R * 1.52, thickness: 0.10, tessellation: 40,
+    }, scene);
+    sw.rotation.z = Math.PI / 2;
+    sw.parent = spin;
+    sw.position.set(side * (width * 0.46), 0, 0);
+    sw.material = swMat;
+    sw.isPickable = false;
+
+    // the GLB's own tyre mesh sits inside — hide it so two shells never z-fight
+    for (const child of wheelNode.getChildMeshes()) {
+      const m = child.material as BABYLON.PBRMaterial | null;
+      if (m && (m.name.includes('Rubber') || m.name.includes('Tire'))) child.setEnabled(false);
+    }
+    void isFront;
+  }
+
+  /** tyre tread: four circumferential grooves + angled blocks */
+  private treadTexture(scene: BABYLON.Scene, tag: string): BABYLON.DynamicTexture {
+    const tex = new BABYLON.DynamicTexture(`${tag}_tread`, { width: 256, height: 256 }, scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.fillStyle = 'rgb(128,128,255)';
+    ctx.fillRect(0, 0, 256, 256);
+    // grooves
+    ctx.fillStyle = 'rgb(26,26,255)';
+    for (const y of [38, 96, 160, 218]) ctx.fillRect(0, y, 256, 16);
+    // blocks
+    for (let i = 0; i < 34; i++) {
+      const x = i * 7.6;
+      ctx.fillStyle = `rgb(${100 + (i % 3) * 18},${100 + (i % 3) * 18},255)`;
+      ctx.save();
+      ctx.translate(x, 0);
+      ctx.rotate(0.35);
+      ctx.fillRect(0, -20, 4.5, 300);
+      ctx.restore();
+    }
+    tex.update();
+    tex.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
+    return tex;
+  }
+
+  /** sidewall: rubber with moulded lettering around the rim */
+  private sidewallTexture(scene: BABYLON.Scene, tag: string): BABYLON.DynamicTexture {
+    const tex = new BABYLON.DynamicTexture(`${tag}_sidewall`, { width: 512, height: 512 }, scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.fillStyle = '#101013';
+    ctx.fillRect(0, 0, 512, 512);
+    // subtle rubber grain
+    for (let i = 0; i < 14000; i++) {
+      const v = 12 + Math.random() * 26;
+      ctx.fillStyle = `rgba(${v},${v},${v + 4},0.6)`;
+      ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
+    }
+    ctx.fillStyle = '#8d9299';
+    ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const text = 'HORIZON SPORT  ·  305/30 ZR20  ·  ';
+    for (let i = 0; i < 3; i++) {
+      ctx.save();
+      ctx.translate(256, 256);
+      ctx.rotate((i * Math.PI * 2) / 3);
+      ctx.translate(0, -196);
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    }
+    tex.update();
+    tex.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
+    return tex;
+  }
+
   async loadModel(scene: BABYLON.Scene): Promise<void> {
     try {
       const container = await Vehicle.loadCarContainer(scene, this.carModel);
@@ -280,6 +461,14 @@ export class Vehicle {
         node.parent = spin;
         node.position.set(0, 0, 0);
         this.wheels.push({ spin, front, restX: hub.x });
+        // the GLB's tyre + rim are one flat node — give the wheel a real
+        // machined rim barrel, sidewall and tread so the wheels read as
+        // hardware instead of black discs, in the showroom especially
+        try {
+          this.dressWheel(scene, node as unknown as BABYLON.TransformNode, spin, hub, name);
+        } catch (err) {
+          console.warn('[horizon-x] wheel dress failed:', name, err);
+        }
       }
 
       // Phase 3: re-author every material (clear-coated paint, tinted glass,
@@ -289,6 +478,12 @@ export class Vehicle {
       // their spin rigs above, so rootNode no longer owns them
       const dress = dressCarModel(scene, this.root, this.carPaint, 'player', this.shadowGen, this.paintMatPattern);
       this.dress = dress;
+      // every body-paint material on this model (recoloured live by customisation)
+      this.fitMeshes = rootNode.getChildMeshes().slice();
+      this.paintMats = rootNode.getChildMeshes()
+        .map((m) => m.material as BABYLON.PBRMaterial | null)
+        .filter((m): m is BABYLON.PBRMaterial => !!m && (this.paintMatPattern.test(m.name)
+          || (m.name.startsWith('material') && !m.name.includes('material_14'))));
       for (const m of rootNode.getChildMeshes()) {
         m.isPickable = false;
         m.receiveShadows = true;
@@ -309,6 +504,9 @@ export class Vehicle {
         .map((m) => m.material as BABYLON.PBRMaterial | null)
         .find((m) => !!m && m.name.includes('carGlass') && m.name.includes('tint')) ?? null;
       this.carRain = new CarRain(scene, glassMat, dress.paint);
+
+      // apply whatever is currently fitted (paint, aero, exhaust, interior)
+      this.applyCustom();
 
       // the old procedural light pool + underglow disc are replaced by real
       // emissive lamps and the contact shadow
@@ -345,6 +543,7 @@ export class Vehicle {
     }
     // model swap: tear down the old visual and load the new one
     this.modelReady = false;
+    this.fitMeshes = [];
     for (const w of this.wheels) w.spin.dispose();
     this.wheels = [];
     this.body?.getChildMeshes(false).forEach((m) => m.dispose());
@@ -378,6 +577,38 @@ export class Vehicle {
     const wet = this.carRain ? 1 : 0;
     this.carRain = new CarRain(scene, glassMat, d.paint);
     if (wet) this.carRain.setWetness(1);
+  }
+
+  /** fit a new customisation set — visual parts rebuild immediately */
+  setCustomisation(c: Customisation) {
+    this.custom = { ...c };
+    this.mods = physicsMods(this.custom);
+    this.applyCustom();
+  }
+
+  private applyCustom() {
+    const scene = this.root.getScene?.() ?? null;
+    if (!scene || !this.dress) return;
+    const bodyNode = this.body ?? this.root;
+    applyCustomisation(
+      scene, bodyNode, this.custom, this.paintMatPattern, this.paintMats,
+      this.wheels.map((w) => w.spin), this.customRefs, this.fitMeshes,
+    );
+    // baseline parts from the dress layer follow the fitted options
+    const p = this.dress.parts;
+    const split = partOption('splitter', this.custom.splitter);
+    const wing = partOption('spoiler', this.custom.spoiler);
+    const ex = partOption('exhaust', this.custom.exhaust);
+    const hasCustomSplitter = split.key !== 'stock';
+    const hasCustomExhaust = ex.key !== 'stock';
+    // the factory lip and tailpipes disappear when an aftermarket part replaces them
+    if (p.sticker) p.sticker.setEnabled(!hasCustomSplitter);
+    for (const s of p.skirts) s.setEnabled(!hasCustomSplitter);
+    for (const e of p.exhaust) e.setEnabled(!hasCustomExhaust);
+    // a wing means the factory diffuser stays, but the deck is now loaded
+    if (p.diffuser) p.diffuser.setEnabled(true);
+    for (const st of p.strakes) st.setEnabled(wing.key !== 'stock');
+    this.mods = physicsMods(this.custom);
   }
 
   /** wetness 0..1 drives the droplets on the glass and paint */
@@ -452,13 +683,17 @@ export class Vehicle {
     const vFwd = this.vel.dot(fwd);
     const vLat = this.vel.dot(right);
 
+    // fitted parts change power / grip / mass / drag (all 1.0 with stock parts,
+    // so the stock car is bit-for-bit identical to before)
+    const mods = this.mods;
+    const mass = CAR.mass * mods.massMul;
     let accel = 0;
     if (input.throttle > 0) {
       const torque = 1 - Math.max(0, vFwd) / (topSpeed * 1.06);
-      accel += (CAR.engineForce / CAR.mass) * input.throttle * Math.max(0.14, torque);
+      accel += ((CAR.engineForce * mods.powerMul) / mass) * input.throttle * Math.max(0.14, torque);
     }
     if (this.boosting) {
-      accel += NITRO.extraForce / CAR.mass;
+      accel += (NITRO.extraForce * mods.powerMul) / mass;
     }
     if (input.brake > 0) {
       if (vFwd > 0.5) accel -= (CAR.brakeForce / CAR.mass) * input.brake;
@@ -469,7 +704,7 @@ export class Vehicle {
       accel -= vFwd * 0.9;
       accel -= vFwd * Math.abs(vFwd) * 0.02;
     }
-    accel -= CAR.dragA * vFwd * Math.abs(vFwd);
+    accel -= CAR.dragA * mods.dragMul * vFwd * Math.abs(vFwd);
     accel -= CAR.rolling * vFwd;
     if (input.handbrake) accel -= vFwd * 1.2;
 
@@ -477,7 +712,7 @@ export class Vehicle {
     newVFwd = Math.min(newVFwd, topSpeed);
     if (newVFwd < -CAR.maxReverse) newVFwd = -CAR.maxReverse;
 
-    const grip = (input.handbrake ? CAR.driftGrip : CAR.grip) + speedAbs * CAR.downforce * 0.08;
+    const grip = ((input.handbrake ? CAR.driftGrip : CAR.grip) * mods.gripMul) + speedAbs * CAR.downforce * 0.08;
     const latKill = Math.min(1, grip * dt);
     const newVLat = vLat * (1 - latKill);
     this.drifting = Math.abs(vLat) > 3.5 && speedAbs > 8;

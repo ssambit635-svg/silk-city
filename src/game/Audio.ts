@@ -114,6 +114,12 @@ export class AudioSys {
   }
 
   /** mute / unmute the music bed (engine + nitro stay on) */
+  /** settings screen: hard on/off for the music bed */
+  setMusicEnabled(on: boolean) {
+    if (on && !this.musicOn) this.toggleMusic();
+    else if (!on && this.musicOn) this.toggleMusic();
+  }
+
   toggleMusic(): boolean {
     this.musicOn = !this.musicOn;
     if (this.musicGain && this.ctx) {

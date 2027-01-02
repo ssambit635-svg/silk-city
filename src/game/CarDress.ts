@@ -25,6 +25,15 @@ export interface CarDressRefs {
   drl: BABYLON.PBRMaterial | null;
   /** every mesh created here, so callers can register shadow casters */
   addedMeshes: BABYLON.Mesh[];
+  /** the swap-in/out parts the customisation system controls */
+  parts: {
+    sticker: BABYLON.Mesh | null;      // front splitter lip
+    skirts: BABYLON.Mesh[];            // side skirts
+    diffuser: BABYLON.Mesh | null;
+    strakes: BABYLON.Mesh[];           // diffuser strakes
+    exhaust: BABYLON.Mesh[];           // chrome tailpipes
+    wingG: BABYLON.TransformNode | null; // group that holds body paint materials
+  };
 }
 
 function lampBar(
@@ -76,6 +85,7 @@ export function dressCarModel(
   const refs: CarDressRefs = {
     paint: null, headLens: null, tail: null, brake: null, reverse: null,
     indicatorL: null, indicatorR: null, disc: null, drl: null, addedMeshes: [],
+    parts: { sticker: null, skirts: [], diffuser: null, strakes: [], exhaust: [], wingG: null },
   };
 
   /* ---- 1. re-author every material that came with the GLB ---- */
@@ -204,6 +214,9 @@ export function dressCarModel(
     part.isPickable = false;
     refs.addedMeshes.push(part);
   }
+  refs.parts.sticker = splitter;
+  refs.parts.skirts = [skirtL, skirtR];
+  refs.parts.diffuser = diffuser;
   for (let i = -2; i <= 2; i++) {
     const st = foiledBox(scene, `${tag}_strake${i}`, 0.026, 0.09, 0.24, 0.006);
     st.position.set(i * 0.22, 0.205, -2.05);
@@ -211,6 +224,7 @@ export function dressCarModel(
     st.parent = head;
     st.isPickable = false;
     refs.addedMeshes.push(st);
+    refs.parts.strakes.push(st);
   }
 
   // exhaust tips: chrome sleeves in the diffuser
@@ -225,6 +239,7 @@ export function dressCarModel(
     tip.parent = head;
     tip.isPickable = false;
     refs.addedMeshes.push(tip);
+    refs.parts.exhaust.push(tip);
   }
 
   // brake discs + calipers (spin with the wheels at runtime)
