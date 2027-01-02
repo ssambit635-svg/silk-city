@@ -10,6 +10,8 @@ export class AudioSys {
   private musicGain: GainNode | null = null;
   private musicTimer: number | null = null;
   private musicOn = true;
+  /** SFX master (engine, wind, crash, nitro, UI) — the options screen toggle */
+  private sfxOn = true;
   private musicStep = 0;
 
   unlock() {
@@ -120,6 +122,26 @@ export class AudioSys {
     else if (!on && this.musicOn) this.toggleMusic();
   }
 
+  /**
+   * settings screen: the "ENGINE + SFX" chip.
+   *
+   * Before this, `settings.sfx` was written to the profile and never read
+   * anywhere in `src/`, so the chip flipped state and changed nothing. It now
+   * gates the engine bed and every one-shot effect.
+   */
+  setSfxEnabled(on: boolean) {
+    this.sfxOn = on;
+    if (!on) {
+      try {
+        const t = this.ctx?.currentTime ?? 0;
+        this.oscGain?.gain.setTargetAtTime(0, t, 0.05);
+        this.noiseGain?.gain.setTargetAtTime(0, t, 0.05);
+      } catch { /* ignore */ }
+    }
+  }
+
+  get sfxEnabled(): boolean { return this.sfxOn; }
+
   toggleMusic(): boolean {
     this.musicOn = !this.musicOn;
     if (this.musicGain && this.ctx) {
@@ -135,6 +157,7 @@ export class AudioSys {
 
   update(rpm: number, speed01: number, throttle: number) {
     if (!this.ctx || !this.osc || !this.oscGain || !this.noiseGain) return;
+    if (!this.sfxOn) { this.oscGain.gain.value = 0; this.noiseGain.gain.value = 0; return; }
     try {
       const t = this.ctx.currentTime;
       this.osc.frequency.setTargetAtTime(50 + rpm * 220 + throttle * 30, t, 0.05);
@@ -144,7 +167,7 @@ export class AudioSys {
   }
 
   crash(severity: number) {
-    if (!this.ctx) return;
+    if (!this.ctx || !this.sfxOn) return;
     try {
       const t = this.ctx.currentTime;
       const len = Math.floor(this.ctx.sampleRate * 0.25);
@@ -177,7 +200,7 @@ export class AudioSys {
 
   /** nitro: rising whoosh + airy hiss */
   nitro() {
-    if (!this.ctx) return;
+    if (!this.ctx || !this.sfxOn) return;
     try {
       const t = this.ctx.currentTime;
       // rising sweep
@@ -216,7 +239,7 @@ export class AudioSys {
   }
 
   chime() {
-    if (!this.ctx) return;
+    if (!this.ctx || !this.sfxOn) return;
     try {
       const t = this.ctx.currentTime;
       for (const [f, d] of [[660, 0], [880, 0.09], [1320, 0.18]] as const) {
@@ -234,7 +257,7 @@ export class AudioSys {
   }
 
   win() {
-    if (!this.ctx) return;
+    if (!this.ctx || !this.sfxOn) return;
     try {
       const t = this.ctx.currentTime;
       for (const [f, d] of [[523, 0], [659, 0.12], [784, 0.24], [1046, 0.36]] as const) {

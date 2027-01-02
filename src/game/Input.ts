@@ -27,7 +27,7 @@ export class Input {
   orbitZoom = 0; // wheel delta
   orbitActive = false; // true while the player is looking around
 
-  private lastSpaceDown = 0;
+  private nitroHeld = false;
   private spaceHeld = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -51,24 +51,27 @@ export class Input {
       if (e.code === 'KeyM') this.onMusic?.();
       if (e.code === 'KeyT') this.onWeather?.();
       if (e.code === 'KeyG') this.onQuality?.();
-      if (e.code === 'Space') {
-        const now = performance.now();
-        if (now - this.lastSpaceDown < NITRO.doubleTapMs) {
-          this.onNitro?.();
-          this.lastSpaceDown = 0;
-        } else {
-          this.lastSpaceDown = now;
-        }
-        this.spaceHeld = true;
+      // Space is the handbrake, full stop. Nitro used to be a double-tap of
+      // Space, and the detection ALSO suppressed the handbrake for the first
+      // 120 ms of every press (so a tap did nothing and a hold drifted late).
+      // Nitro is now its own key: Shift (or Enter for keyboards without one).
+      if (e.code === 'Space') this.spaceHeld = true;
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Enter') {
+        if (!this.nitroHeld) { this.nitroHeld = true; this.onNitro?.(); }
       }
     });
     on(window, 'keyup', (e: KeyboardEvent) => {
       this.keys.delete(e.code);
       if (e.code === 'Space') this.spaceHeld = false;
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Enter') this.nitroHeld = false;
     });
     on(window, 'blur', () => {
+      // never leave a key stuck: a lost focus while holding W used to keep the
+      // throttle pinned until the player clicked back and released it
       this.keys.clear();
       this.spaceHeld = false;
+      this.nitroHeld = false;
+      this.touch = { left: false, right: false, gas: false, brake: false, hand: false };
     });
     on(document, 'contextmenu', (e: Event) => e.preventDefault());
     // touch: drag anywhere (except the touch pad) orbits the camera
@@ -193,14 +196,8 @@ export class Input {
     if (k.has('KeyS') || k.has('ArrowDown') || this.touch.brake) brake = 1;
     if (k.has('KeyA') || k.has('ArrowLeft') || this.touch.left) steer -= 1;
     if (k.has('KeyD') || k.has('ArrowRight') || this.touch.right) steer += 1;
-    // tap the handbrake: Space held for less than ~110 ms doesn't lock the rear
-    const handbrake = (this.spaceHeld && !this.isNitroTap) || this.touch.hand;
+    const handbrake = this.spaceHeld || this.touch.hand;
     return { throttle, brake, steer, handbrake };
-  }
-
-  /** true during the brief window right after a Space press (tap vs hold) */
-  private get isNitroTap(): boolean {
-    return this.spaceHeld && performance.now() - this.lastSpaceDown < 120;
   }
 
   dispose() {

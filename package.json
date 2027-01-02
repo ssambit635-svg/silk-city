@@ -8,7 +8,10 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173",
-    "test": "tsx test/physics.test.ts"
+    "test": "tsx test/physics.test.ts && tsx test/vehicle.test.ts",
+    "test:physics": "tsx test/physics.test.ts",
+    "test:vehicle": "tsx test/vehicle.test.ts",
+    "probe": "tsx test/audit.probe.ts"
   },
   "dependencies": {
     "@babylonjs/core": "^7.0.0",

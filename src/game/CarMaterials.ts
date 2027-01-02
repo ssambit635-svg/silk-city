@@ -1,4 +1,5 @@
 import * as BABYLON from '@babylonjs/core';
+import { maxAnisotropy } from './Materials';
 
 /*
  * Automotive material library.
@@ -58,7 +59,7 @@ function mk(scene: BABYLON.Scene, name: string, w: number, h: number, draw: (ctx
   tex.update();
   tex.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
   tex.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
-  tex.anisotropicFilteringLevel = 4;
+  tex.anisotropicFilteringLevel = maxAnisotropy(scene);
   return tex;
 }
 

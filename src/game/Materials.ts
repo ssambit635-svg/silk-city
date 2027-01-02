@@ -16,6 +16,14 @@ export interface PbrSet {
   rough: BABYLON.DynamicTexture;
 }
 
+/** maximum anisotropy the GPU we are running on actually supports */
+export function maxAnisotropy(scene: BABYLON.Scene): number {
+  try {
+    const caps = scene.getEngine().getCaps();
+    return Math.max(1, Math.min(16, caps.maxAnisotropy ?? 1));
+  } catch { return 1; }
+}
+
 function tex(name: string, w: number, h: number, scene: BABYLON.Scene, draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, gamma = false): BABYLON.DynamicTexture {
   const t = new BABYLON.DynamicTexture(name, { width: w, height: h }, scene, true);
   const ctx = t.getContext() as unknown as CanvasRenderingContext2D;
@@ -24,6 +32,12 @@ function tex(name: string, w: number, h: number, scene: BABYLON.Scene, draw: (ct
   t.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
   t.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
   t.gammaSpace = gamma;
+  // Trilinear filtering alone turns the road into a grey smear 30 m ahead of the
+  // car: the track ribbon's V coordinate is compressed 17x (1/17 per metre) so
+  // the GPU picks a mip level that has already averaged the asphalt aggregate
+  // away. Anisotropic filtering is what keeps the tarmac texture crisp all the
+  // way to the horizon, and it is essentially free on every desktop GPU.
+  t.anisotropicFilteringLevel = maxAnisotropy(scene);
   return t;
 }
 

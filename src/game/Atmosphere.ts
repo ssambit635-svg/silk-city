@@ -351,6 +351,8 @@ export class Atmosphere {
   private rain: BABYLON.ParticleSystem | null = null;
   private snow: BABYLON.ParticleSystem | null = null;
   private precipAnchor: BABYLON.Vector3 = new BABYLON.Vector3();
+  /** IBL cubemap face size in px (128 = the old hard-coded value) */
+  envSize = 128;
   private ssaoMuted = false;
   private ssaoMuteTimer: number | null = null;
 
@@ -532,7 +534,13 @@ export class Atmosphere {
     this.sunDir.set(p.sunDir[0], p.sunDir[1], p.sunDir[2]).normalize();
 
     // ---- sky panorama + dome material ----
-    const canvas = paintSky(p, 2048, 1024);
+    // The sky is an equirect canvas: its width is stretched across a full 360°
+    // so a 2048-wide panorama only gives ~5.7 px per degree — a visibly soft
+    // horizon on a 1440p display. Scale it with the preset instead of using one
+    // hard-coded size: CINEMATIC gets a 4096x2048 panorama and the IBL cubemap
+    // gets 256 px faces (sharper reflections on the paint), BALANCED stays light.
+    const skyW = this.envSize >= 256 ? 4096 : this.envSize >= 128 ? 2048 : 1024;
+    const canvas = paintSky(p, skyW, skyW / 2);
     const skyTex = (this.dome!.material as BABYLON.StandardMaterial);
     const old = skyTex.emissiveTexture as BABYLON.DynamicTexture | null;
     old?.dispose();
@@ -575,7 +583,7 @@ export class Atmosphere {
 
     // ---- image-based lighting: regenerate the reflection cubemap ----
     this.envTex?.dispose();
-    this.envTex = this.buildEnvFromCanvas(canvas, 128);
+    this.envTex = this.buildEnvFromCanvas(canvas, this.envSize);
     if (this.envTex) {
       scene.environmentTexture = this.envTex;
       scene.environmentIntensity = p.envIntensity;
@@ -606,6 +614,14 @@ export class Atmosphere {
   /** true while ambient occlusion should be skipped (env-map swap in flight) */
   get ssaoPaused(): boolean {
     return this.ssaoMuted;
+  }
+
+  /** change the IBL cubemap resolution (takes effect on the next refresh) */
+  setEnvSize(size: number) {
+    const next = Math.max(64, Math.min(256, size));
+    if (next === this.envSize) return;
+    this.envSize = next;
+    this.refresh();
   }
 
   /** re-apply the current preset (used when coming back from the showroom) */

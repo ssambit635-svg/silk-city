@@ -1,4 +1,5 @@
 import { CARS } from './config';
+import { VEHICLE_SPECS, SPEC_BY_ID } from './VehicleSpec';
 
 /*
  * Dealership inventory + event calendar.
@@ -32,29 +33,56 @@ export interface DealershipCar {
   description: string;
 }
 
-const STAT_BASE = {
-  stingray: { power: 495, torque: 637, weight: 1560, topSpeed: 305, zeroToHundred: 3.1, drivetrain: 'RWD', price: 0, unlockWins: 0,
-    category: 'GT' as CarCategory,
-    description: 'Naturally aspirated 6.2 litre V8 GT. Honest steering, huge torque, and the cheapest way to learn the circuit.' },
-  carx: { power: 320, torque: 420, weight: 1180, topSpeed: 268, zeroToHundred: 4.2, drivetrain: 'RWD', price: 32000, unlockWins: 0,
-    category: 'TURBO' as CarCategory,
-    description: 'Featherweight turbo coupe with a peaky 2.0 four. Highest cornering grip in the class, lowest inertia.' },
-  polestar: { power: 455, torque: 520, weight: 1620, topSpeed: 285, zeroToHundred: 3.8, drivetrain: 'AWD', price: 48000, unlockWins: 1,
-    category: 'HYBRID' as CarCategory,
-    description: 'Supercharged hybrid AWD. Instant torque fill and a flat torque curve make it forgiving out of slow corners.' },
-  bugatti: { power: 1180, torque: 1450, weight: 1780, topSpeed: 372, zeroToHundred: 2.4, drivetrain: 'AWD', price: 160000, unlockWins: 2,
-    category: 'HYPERCAR' as CarCategory,
-    description: 'Quad-turbo W16 hypercar. Over a megawatt at full throttle — and it will punish a clumsy right foot.' },
+/*
+ * The dealership reads its numbers from VehicleSpec, so the price sheet, the
+ * garage and the physics can no longer disagree. Only the commercial data
+ * (price, unlock gate, blurb) lives here.
+ */
+const COMMERCIAL: Record<string, { price: number; unlockWins: number; zeroToHundred: number; description: string }> = {
+  stingray: {
+    price: 0, unlockWins: 0, zeroToHundred: 4.0,
+    description: 'Naturally aspirated 6.2 litre V8 GT. Honest steering, huge torque, and the cheapest way to learn the circuit.',
+  },
+  carx: {
+    price: 32000, unlockWins: 0, zeroToHundred: 3.9,
+    description: 'Featherweight turbo coupe with a peaky 2.0 four. Highest cornering grip in the class, lowest inertia.',
+  },
+  polestar: {
+    price: 48000, unlockWins: 1, zeroToHundred: 4.5,
+    description: 'Supercharged hybrid AWD. Instant torque fill and a flat torque curve make it forgiving out of slow corners.',
+  },
+  bugatti: {
+    price: 160000, unlockWins: 2, zeroToHundred: 2.2,
+    description: 'Quad-turbo W16 hypercar. Over a megawatt at full throttle — and it will punish a clumsy right foot.',
+  },
 };
 
+const STAT_BASE = Object.fromEntries(VEHICLE_SPECS.map((v) => {
+  const c = COMMERCIAL[v.id] ?? { price: 0, unlockWins: 0, zeroToHundred: 5, description: '' };
+  return [v.id, {
+    power: v.powerHp,
+    torque: v.torqueNm,
+    weight: v.mass,
+    topSpeed: v.topSpeedKmh,
+    zeroToHundred: c.zeroToHundred,
+    drivetrain: v.drivetrain,
+    price: c.price,
+    unlockWins: c.unlockWins,
+    category: v.category,
+    description: c.description,
+  }];
+}));
+
 export const DEALERSHIP: DealershipCar[] = CARS.map((c) => {
+  const spec = SPEC_BY_ID[c.key] ?? VEHICLE_SPECS[0];
   const b = STAT_BASE[c.key as keyof typeof STAT_BASE] ?? STAT_BASE.stingray;
   const rating = Math.round(((c.stats[0] + c.stats[1] + c.stats[2]) / 3) * 100);
   return {
-    key: c.key,
-    label: c.label,
-    sub: c.sub,
-    model: c.model,
+    // the spec id IS the car id, so a purchase can never resolve to another car
+    key: spec.id,
+    label: spec.label,
+    sub: spec.sub,
+    model: spec.model,
     category: b.category,
     price: b.price,
     rating,

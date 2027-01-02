@@ -1,5 +1,6 @@
 import * as BABYLON from '@babylonjs/core';
 import { CAR, NITRO } from './config';
+import { VEHICLE_SPECS, specById, gearboxFor, peakPowerW, type VehicleSpec } from './VehicleSpec';
 import type { CrashHit } from './World';
 import { dressCarModel, type CarDressRefs } from './CarDress';
 import type { CarPaintName } from './CarMaterials';
@@ -55,13 +56,35 @@ export class Vehicle {
   lastCrash: CrashInfo = { hit: false, nx: 0, nz: 0, severity: 0, kind: '', impact: 0 };
   modelReady = false;
 
+  /* ---- per-car identity (see VehicleSpec.ts) -------------------------- */
+  /** the physics + presentation definition of the car currently loaded */
+  spec: VehicleSpec = VEHICLE_SPECS[0];
+  /** current gear (0-based) from the gearbox, and the implied rpm */
+  gear = 0;
+  /** true when the car is sliding — measured from the rear axle slip angle */
+  slipAngle = 0;
+  /** yaw rate, rad/s (for the camera and the effects) */
+  yawRate = 0;
+  /** load states */
+  modelState: 'idle' | 'loading' | 'ready' | 'error' = 'idle';
+  modelError = '';
+
+  /** fixed-timestep accumulator (sim runs at 120 Hz regardless of frame rate) */
+  private accum = 0;
+  /** current road-surface grip scale (wet / grass) */
+  private surfaceMu = 1;
+  /** cached chassis geometry derived from the spec */
+  private cgToFront = 1.4;
+  private cgToRear = 1.3;
+  private inertiaY = 2200;
+
   /** nitro state */
   nitro = 1; // 0..1 tank
   boosting = false;
   boostAmount = 0; // 0..1 visual strength
 
   private wheels: WheelRig[] = [];
-  private wheelRadius = CAR.wheelRadius;
+  private wheelRadius = CAR.wheelRadius; // refreshed from spec.applySpec()
   private body: BABYLON.TransformNode | null = null;
   private brakeMats: BABYLON.PBRMaterial[] = [];
   private tailMat: BABYLON.PBRMaterial | null = null;
@@ -491,6 +514,8 @@ export class Vehicle {
 
   async loadModel(scene: BABYLON.Scene): Promise<void> {
     const token = this.loadToken;
+    this.modelState = 'loading';
+    this.modelError = '';
     try {
       const container = await Vehicle.loadCarContainer(scene, this.carModel);
       Vehicle.clampLights(scene);
@@ -506,10 +531,15 @@ export class Vehicle {
       // remember this instance so a swap can dispose it
       this.owned.push(rootNode);
 
-      // rig wheels: spin node parented under the wheel's pivot
-      const wheelNames: [string, boolean][] = [
-        ['wheel_FL', true], ['wheel_FR', true], ['wheel_BL', false], ['wheel_BR', false],
-      ];
+      // rig wheels: spin node parented under the wheel's pivot.
+      //
+      // Only `corvette.glb` ships separately-named wheel nodes. The other three
+      // models are single welded meshes — there is nothing to rotate, and this
+      // code deliberately does NOT fake it. `spec.wheelRig` records which case
+      // this car is so the UI can tell the truth and the tests can assert on it.
+      const wheelNames: [string, boolean][] = this.spec.wheelRig === 'rigged'
+        ? [['wheel_FL', true], ['wheel_FR', true], ['wheel_BL', false], ['wheel_BR', false]]
+        : [];
       for (const [name, front] of wheelNames) {
         const node = rootNode.getDescendants().find((d) => d.name.startsWith(name)) as BABYLON.TransformNode | undefined;
         if (!node) continue;
@@ -592,8 +622,14 @@ export class Vehicle {
       this.fallback?.dispose();
       this.fallback = null;
       this.modelReady = true;
+      this.modelState = 'ready';
     } catch (err) {
-      console.error('[horizon-x] car model failed to load, keeping fallback:', err);
+      // NEVER swallow a failed asset load. The fallback wedge stays on screen so
+      // the game is still drivable, but the failure is recorded on the vehicle so
+      // the shell can show a real diagnostic instead of pretending the car loaded.
+      this.modelError = err instanceof Error ? err.message : String(err);
+      this.modelState = 'error';
+      console.error(`[horizon-x] vehicle asset failed to load (${this.carModel}): ${this.modelError}`);
       if (token === this.loadToken) this.buildFallback(scene);
     }
   }
@@ -789,146 +825,343 @@ export class Vehicle {
   }
 
   /** advance the car by dt using the player's input */
+  /**
+   * Vehicle-specific parameter set: take the car's own spec (see VehicleSpec.ts)
+   * plus whatever parts are fitted. Nothing here falls back to a global tune —
+   * if a spec is missing the caller passes the default one through `specById`.
+   */
+  applySpec(spec: VehicleSpec) {
+    this.spec = spec;
+    this.wheelRadius = spec.wheelRadius;
+    // weight distribution -> distance from the CG to each axle
+    this.cgToFront = spec.wheelbase * (1 - spec.frontWeightBias);
+    this.cgToRear = spec.wheelbase * spec.frontWeightBias;
+    // yaw inertia: ~ mass * (wheelbase/2)^2 * 1.6 for a road car
+    this.inertiaY = spec.mass * Math.pow(spec.wheelbase * 0.5, 2) * 1.6;
+    this.gear = 0;
+  }
+
+  /** wet/grass road state, set by the game when the weather or surface changes */
+  setSurfaceGrip(mu: number) {
+    this.surfaceMu = Math.max(0.25, Math.min(1.25, mu));
+  }
+
   update(dt: number, input: DriveInput, collide: (pos: BABYLON.Vector3, r: number) => CrashHit) {
     dt = Math.min(dt, 0.05);
     this.lastInput = input;
-    const fwd = this.forward();
-    const right = new BABYLON.Vector3(fwd.z, 0, -fwd.x);
 
-    // ---- nitro ----------------------------------------------------------
+    // ---- nitro bookkeeping (not physics) ---------------------------------
     if (this.boosting) {
       this.nitro -= dt / NITRO.duration;
-      if (this.nitro <= 0) {
-        this.nitro = 0;
-        this.boosting = false;
-      }
-      // releasing throttle kills the boost early
+      if (this.nitro <= 0) { this.nitro = 0; this.boosting = false; }
       if (input.throttle <= 0) this.boosting = false;
     } else if (this.nitro < 1) {
       this.nitro = Math.min(1, this.nitro + dt / NITRO.refill);
     }
     this.boostAmount = BABYLON.Scalar.Lerp(this.boostAmount, this.boosting ? 1 : 0, Math.min(1, dt * 7));
 
-    const speedAbs = Math.abs(this.speed);
-    const topSpeed = CAR.maxSpeed * (this.boosting ? NITRO.maxSpeedMul : 1);
-    const steerTarget = input.steer * BABYLON.Scalar.Lerp(CAR.steerMax, CAR.steerMin, Math.min(1, speedAbs / CAR.maxSpeed));
-    const steerRate = CAR.steerSpeed * dt;
-    if (this.steerAngle < steerTarget) this.steerAngle = Math.min(steerTarget, this.steerAngle + steerRate);
-    else this.steerAngle = Math.max(steerTarget, this.steerAngle - steerRate);
-
-    const vFwd = this.vel.dot(fwd);
-    const vLat = this.vel.dot(right);
-
-    // fitted parts change power / grip / mass / drag (all 1.0 with stock parts,
-    // so the stock car is bit-for-bit identical to before)
-    const mods = this.mods;
-    const mass = CAR.mass * mods.massMul;
-    let accel = 0;
-    if (input.throttle > 0) {
-      const torque = 1 - Math.max(0, vFwd) / (topSpeed * 1.06);
-      accel += ((CAR.engineForce * mods.powerMul) / mass) * input.throttle * Math.max(0.14, torque);
+    // ---- fixed-timestep simulation ----------------------------------------
+    // The tyre model is a stiff ODE: at 30 fps a 33 ms step makes the slip
+    // angle overshoot and the car feel snappy. Run the sim at a fixed 120 Hz
+    // and let the render rate only decide how many substeps we take.
+    const H = 1 / 120;
+    this.accum = Math.min(this.accum + dt, 0.1); // never spiral after a stall
+    let steps = 0;
+    while (this.accum >= H && steps < 16) {
+      this.stepPhysics(H, input);
+      this.accum -= H;
+      steps++;
     }
-    if (this.boosting) {
-      accel += (NITRO.extraForce * mods.powerMul) / mass;
+    if (steps === 0) {
+      // sub-frame: keep the visual state fresh without advancing the sim
+      this.root.position.copyFrom(this.pos);
+      this.root.rotation.y = this.yaw;
     }
-    if (input.brake > 0) {
-      if (vFwd > 0.5) accel -= (CAR.brakeForce / CAR.mass) * input.brake;
-      else accel -= (CAR.reverseForce / CAR.mass) * input.brake;
-    }
-    // off-track grass drag
-    if (this.offTrack) {
-      accel -= vFwd * 0.9;
-      accel -= vFwd * Math.abs(vFwd) * 0.02;
-    }
-    accel -= CAR.dragA * mods.dragMul * vFwd * Math.abs(vFwd);
-    accel -= CAR.rolling * vFwd;
-    if (input.handbrake) accel -= vFwd * 1.2;
 
-    let newVFwd = vFwd + accel * dt;
-    newVFwd = Math.min(newVFwd, topSpeed);
-    if (newVFwd < -CAR.maxReverse) newVFwd = -CAR.maxReverse;
-
-    const grip = ((input.handbrake ? CAR.driftGrip : CAR.grip) * mods.gripMul) + speedAbs * CAR.downforce * 0.08;
-    const latKill = Math.min(1, grip * dt);
-    const newVLat = vLat * (1 - latKill);
-    this.drifting = Math.abs(vLat) > 3.5 && speedAbs > 8;
-
-    const yawRate = (newVFwd / CAR.wheelBase) * Math.tan(this.steerAngle);
-    this.yaw += yawRate * dt;
-
-    const newFwd = this.forward();
-    const newRight = new BABYLON.Vector3(newFwd.z, 0, -newFwd.x);
-    this.vel = newFwd.scale(newVFwd).add(newRight.scale(newVLat));
-    this.pos.addInPlace(this.vel.scale(dt));
-    this.pos.y = 0;
-
-    // track collision (barrier walls)
-    const hit = collide(this.pos, 0.95);
+    // ---- track collision (barriers) ----------------------------------------
+    // Probe three circles along the chassis instead of one in the middle: a
+    // 4.5 m car that only collides at its centre sinks half way into the wall
+    // before the barrier notices, and its nose clips through at shallow angles.
+    const hit = this.collideChassis(collide);
     this.lastCrash = { hit: false, nx: 0, nz: 0, severity: 0, kind: '', impact: 0 };
     this.offTrack = hit.offTrack;
     if (hit.hit) {
       const vn = this.vel.x * hit.nx + this.vel.z * hit.nz;
       const impact = Math.max(0, -vn);
+      // A graze must not scrub 38% of the speed: scale the tangential friction
+      // by how head-on the hit actually was.
+      const speed = Math.max(0.001, Math.hypot(this.vel.x, this.vel.z));
+      const headOn = Math.min(1, Math.abs(vn) / speed);
       const rest = 0.28;
-      const fric = 0.62;
+      // tangential friction scales with how hard the wall was actually hit, so a
+      // pure graze (zero normal velocity) costs almost nothing while a head-on
+      // impact scrubs most of the speed.
+      const fric = 1 - Math.min(0.62, headOn * 0.62 + 0.015);
       const tx = this.vel.x - vn * hit.nx;
       const tz = this.vel.z - vn * hit.nz;
       this.vel.x = tx * fric - vn * rest * hit.nx;
       this.vel.z = tz * fric - vn * rest * hit.nz;
-      if (impact > 5) this.yaw += (Math.random() - 0.5) * 0.14 * Math.min(1, impact / 18);
+      if (impact > 5) {
+        // a real impact unsettles the car: small yaw kick proportional to the
+        // lateral component of the hit, not random noise
+        const side = Math.sin(this.yaw) * hit.nz - Math.cos(this.yaw) * hit.nx;
+        this.yaw += side * 0.05 * Math.min(1, impact / 14);
+      }
       this.lastCrash = { hit: true, nx: hit.nx, nz: hit.nz, severity: hit.severity, kind: hit.kind, impact };
-      newVFwd = this.vel.dot(this.forward());
-      // push out of the wall
-      const overlap = Math.min(0.6, (hit.severity * 0.95) + 0.02);
-      this.pos.x += hit.nx * overlap;
-      this.pos.z += hit.nz * overlap;
+      this.speed = this.vel.x * Math.sin(this.yaw) + this.vel.z * Math.cos(this.yaw);
     }
 
-    this.speed = newVFwd;
-    const revRatio = Math.abs(newVFwd) / topSpeed;
-    this.rpm = Math.min(1, revRatio * (this.boosting ? 1.0 : 0.85) + input.throttle * 0.15);
+    // ---- gearbox + rpm (shared with the HUD and the audio) ------------------
+    const gas = {
+      gear: this.gear,
+      rpm: Math.max(0.02, Math.min(1, (this.rpm * this.spec.redlineRpm - this.spec.idleRpm) / (this.spec.redlineRpm - this.spec.idleRpm))),
+    };
+    this.gear = gas.gear;
+    this.rpm = gas.rpm;
 
-    // visuals
+    // ---- visuals -----------------------------------------------------------
     this.root.position.copyFrom(this.pos);
     this.root.rotation.y = this.yaw;
-    this.lastAccel = accel;
-    // body roll / dive / squat + per-wheel travel (visual only, physics is
-    // untouched) lives in CarSuspension
     if (this.suspension) {
-      this.suspension.update(dt, newVFwd, accel, this.steerAngle, vLat);
+      this.suspension.update(dt, this.speed, this.lastAccel, this.steerAngle, this.slipAngle * 0.5);
       this.brakeHeat = Math.max(0, this.brakeHeat - dt * 0.35);
       if (input.brake > 0.2 || input.handbrake) this.brakeHeat = Math.min(1, this.brakeHeat + dt * 1.6);
-      this.suspension.setBrakeHeat(this.brakeHeat * (Math.abs(newVFwd) > 12 ? 1 : 0.2));
+      this.suspension.setBrakeHeat(this.brakeHeat * (Math.abs(this.speed) > 12 ? 1 : 0.2));
     } else if (this.body) {
-      // fallback (before the GLB lands)
-      this.visualPitch = BABYLON.Scalar.Lerp(this.visualPitch, -accel * 0.0035, Math.min(1, dt * 6));
-      this.visualRoll = BABYLON.Scalar.Lerp(this.visualRoll, -this.steerAngle * newVFwd * 0.005, Math.min(1, dt * 6));
+      this.visualPitch = BABYLON.Scalar.Lerp(this.visualPitch, -this.lastAccel * 0.0035, Math.min(1, dt * 6));
+      this.visualRoll = BABYLON.Scalar.Lerp(this.visualRoll, -this.steerAngle * this.speed * 0.005, Math.min(1, dt * 6));
       this.body.rotation.x = this.visualPitch;
       this.body.rotation.z = this.visualRoll;
     }
-    const spin = (newVFwd / this.wheelRadius) * dt;
+    const spin = (this.speed / this.wheelRadius) * dt;
     for (const w of this.wheels) {
+      // front wheels spin and steer; rear wheels spin only. On a welded model
+      // `wheels` is empty — see the wheel-rig note in loadModel().
       w.spin.rotation.x += spin;
       if (w.front) w.spin.rotation.y = this.steerAngle;
     }
-    // lamp rig: beams, brake lamps, indicators, reverse lamps. Head lamps are
-    // only ever lit while the car is being driven — in the showroom they are
-    // off and the beam geometry is removed from the scene entirely.
     if (this.lights) {
       this.lights.lampsOn = this.lampsOn;
       this.lights.update(dt, {
-        speed: newVFwd,
+        speed: this.speed,
         throttle: input.throttle,
         brake: input.brake,
         handbrake: input.handbrake,
         steer: input.steer,
         boosting: this.boosting,
-        reversing: newVFwd < -0.5,
+        reversing: this.speed < -0.5,
         crashFlash: this.lastCrash.hit && this.lastCrash.impact > 6 ? 1 : 0,
       });
     }
     this.updateBoostVisuals(dt);
   }
+
+  /** three-circle chassis probe against the track barriers */
+  private collideChassis(collide: (pos: BABYLON.Vector3, r: number) => CrashHit): CrashHit {
+    const half = Math.max(1.2, this.spec.wheelbase * 0.5 + 0.85);
+    const r = 0.92;
+    const fwdX = Math.sin(this.yaw), fwdZ = Math.cos(this.yaw);
+    let best: CrashHit = { hit: false, nx: 0, nz: 0, severity: 0, kind: '', offTrack: false };
+    const probe = new BABYLON.Vector3();
+    for (const off of [half, 0, -half]) {
+      probe.set(this.pos.x + fwdX * off, 0, this.pos.z + fwdZ * off);
+      const h = collide(probe, r);
+      if (h.offTrack) best.offTrack = true;
+      if (h.hit && (!best.hit || h.severity > best.severity)) best = h;
+    }
+    return best;
+  }
+
+  /**
+   * One simulation step (fixed h). Two-axle model:
+   *
+   *   slip angle at each axle  alpha = atan2(vLat +- r*yawRate, |vFwd|) - steer
+   *   lateral force            Fy = -C_alpha * alpha, clamped by the friction circle
+   *   yaw moment               Mz = FyFront * a - FyRear * b
+   *
+   * The velocity is then integrated in world space and the body's heading is
+   * free to diverge from it, which is what makes a car slide: the previous code
+   * re-projected vLat onto the heading every frame, so the lateral velocity
+   * could never build and the tyres could never break away.
+   */
+  private stepPhysics(h: number, input: DriveInput) {
+    const sp = this.spec;
+    const mods = this.mods;
+    const mass = sp.mass * mods.massMul;
+    const g = 9.81;
+    const wheelbase = sp.wheelbase;
+    const a = this.cgToFront;   // CG -> front axle
+    const b = this.cgToRear;    // CG -> rear axle
+
+    // steering: rate-limited, and lock is reduced with speed (tyre scrub, not a cheat)
+    const speedAbs = Math.abs(this.speed);
+    const lockRange = BABYLON.Scalar.Lerp(sp.steerMax, sp.steerMin, Math.min(1, speedAbs / (sp.topSpeedKmh / 3.6)));
+    const steerTarget = input.steer * lockRange;
+    const rate = sp.steerSpeed * h;
+    if (this.steerAngle < steerTarget) this.steerAngle = Math.min(steerTarget, this.steerAngle + rate);
+    else this.steerAngle = Math.max(steerTarget, this.steerAngle - rate);
+
+    // world velocity -> body frame
+    const fwdX = Math.sin(this.yaw), fwdZ = Math.cos(this.yaw);
+    const rightX = fwdZ, rightZ = -fwdX;
+    const vFwd = this.vel.x * fwdX + this.vel.z * fwdZ;
+    const vLat = this.vel.x * rightX + this.vel.z * rightZ;
+    const speed = Math.hypot(vFwd, vLat);
+
+    // ---- normal loads: static split + longitudinal transfer + downforce ------
+    let downforce = sp.downK * speed * speed;
+    if (this.boosting) downforce += NITRO.extraForce * 0.02;
+    const totalNormal = mass * g + downforce;
+    const staticFront = totalNormal * sp.frontWeightBias;
+    const staticRear = totalNormal * (1 - sp.frontWeightBias);
+
+    // ---- engine -----------------------------------------------------------------
+    const gears = sp.gears;
+    const gearIdx = Math.max(0, Math.min(gears.length - 1, this.gear));
+    const ratio = gears[gearIdx] * sp.finalDrive;
+    // road speed at the redline in this gear (also the gearbox top speed)
+    const vRedline = (sp.redlineRpm / 60) * (2 * Math.PI * sp.wheelRadius) / ratio;
+    const rpmNow = Math.max(sp.idleRpm, Math.min(sp.redlineRpm, (speedAbs / Math.max(0.1, vRedline)) * sp.redlineRpm));
+    // torque curve: a rounded peak at torquePeakAt of the rev range
+    const r = (rpmNow - sp.idleRpm) / Math.max(1, sp.redlineRpm - sp.idleRpm);
+    const peak = Math.max(0.05, sp.torquePeakAt);
+    const shape = r < peak
+      ? 0.55 + 0.45 * (r / peak)
+      : 0.4 + 0.6 * Math.max(0, 1 - (r - peak) / Math.max(0.01, 1 - peak) * 0.55);
+    const engineTorque = sp.torqueNm * shape;
+    const wheelRpm = (rpmNow / 60) * 2 * Math.PI;
+    // tractive force at the wheels: torque * ratio * efficiency / radius
+    let driveForce = (engineTorque * ratio * sp.drivetrainEff) / sp.wheelRadius;
+    // power ceiling (so a hypercar's long gearing does not multiply torque 20x)
+    const powerLimit = (peakPowerW(sp) * sp.drivetrainEff * mods.powerMul * 1.05) / Math.max(1, speedAbs);
+    driveForce = Math.min(driveForce * mods.powerMul, powerLimit);
+    void wheelRpm;
+
+    // throttle / brake / reverse
+    const throttle = input.throttle;
+    let brake = input.brake;
+    let reverse = 0;
+    if (brake > 0 && vFwd <= 0.6) {
+      // pressing S while stopped or rolling back selects reverse
+      reverse = brake * sp.reverseForce;
+      brake = 0;
+    }
+    // engine braking: off-throttle in gear, strongest at high rpm
+    const engineBraking = throttle < 0.05 && speedAbs > 1
+      ? (0.14 * (rpmNow / sp.redlineRpm) * sp.torqueNm * ratio * sp.drivetrainEff) / Math.max(0.6, sp.wheelRadius) * 0.03
+      : 0;
+
+    // ---- tyre friction ----------------------------------------------------------
+    const mu = sp.muTyre * mods.gripMul * this.surfaceMu;
+    // longitudinal weight transfer: accelerating loads the rear and unloads the
+    // front (and braking does the opposite)
+    const transfer = (mass * this.lastAccel * sp.cgHeight) / Math.max(0.5, wheelbase);
+    const nFront = Math.max(80, staticFront - transfer * 0.9);
+    const nRear = Math.max(80, staticRear + transfer * 0.9);
+    const fFrontMax = mu * nFront;
+    const fRearMax = mu * nRear;
+
+    // ---- axle slip angles -------------------------------------------------------
+    const yawRate = this.yawRate;
+    const vFront = vLat + a * yawRate;
+    const vRear = vLat - b * yawRate;
+    const vRef = Math.max(1.0, Math.abs(vFwd));
+    const alphaFront = Math.atan2(vFront, vRef) - this.steerAngle * Math.sign(vFwd || 1);
+    const alphaRear = Math.atan2(vRear, vRef);
+
+    // Cornering stiffness: linear near zero slip, saturating past the peak.
+    // A tyre needs about 7-8 degrees of slip to reach its peak force, so
+    // C = Fmax / 0.13 gives peak grip at ~7.5 deg and a progressive breakaway.
+    const cFront = (fFrontMax / 0.13) * sp.tyreStiffness;
+    const cRear = (fRearMax / 0.13) * sp.tyreStiffness;
+    let latFront = -(cFront * alphaFront);
+    let latRear = -(cRear * alphaRear);
+
+    // ---- longitudinal forces per axle -------------------------------------------
+    const rearShare = sp.drivetrain === 'AWD' ? sp.awdRearBias : sp.drivetrain === 'FWD' ? 0 : 1;
+    const frontShare = 1 - rearShare;
+    const dir = Math.sign(vFwd || 1);
+
+    // brake force split (front-biased like a real car), ABS-capped so the tyre
+    // can still make lateral force while braking
+    const brakeFront = Math.min(brake * sp.brakeForce * 0.62, fFrontMax * 0.98);
+    const brakeRear = Math.min(brake * sp.brakeForce * 0.38, fRearMax * 0.98);
+    let longFront = -dir * brakeFront + throttle * driveForce * frontShare - dir * engineBraking * frontShare;
+    let longRear = -dir * brakeRear + throttle * driveForce * rearShare - dir * engineBraking * rearShare;
+    // reverse is a rear-driven (or all-driven) push backwards
+    if (reverse > 0) {
+      longRear -= reverse * Math.max(rearShare, 0.5);
+      longFront -= reverse * frontShare * 0.5;
+    }
+    // handbrake: locks the rear axle — it stops making longitudinal *or* lateral grip
+    if (input.handbrake) {
+      longRear -= dir * fRearMax * 0.95;
+      latRear *= 0.18;
+    } else {
+      // a big rear slip angle scrubs a little lateral grip (progressive drift)
+      latRear *= 1 - Math.min(0.3, Math.abs(alphaRear) * 1.1);
+    }
+
+    // friction circle per axle: the combined force cannot exceed mu*N
+    const clamp2d = (fx: number, fy: number, max: number): [number, number] => {
+      const mag = Math.hypot(fx, fy);
+      if (mag <= max || mag < 1e-6) return [fx, fy];
+      const k = max / mag;
+      return [fx * k, fy * k];
+    };
+    const [fxF, fyF] = clamp2d(longFront, latFront, fFrontMax);
+    const [fxR, fyR] = clamp2d(longRear, latRear, fRearMax);
+    const frameFx = fxF + fxR;
+    const frameFy = fyF + fyR;
+
+    // ---- body-frame accelerations -----------------------------------------------
+    // drag + rolling resistance (aero) + engine braking
+    const drag = sp.dragK * mods.dragMul * vFwd * Math.abs(vFwd) + 0.35 * vFwd;
+    let accelLong = (frameFx - drag - Math.sign(vFwd) * engineBraking) / mass;
+    // off-track: grass/gravel is a lot of drag and less grip
+    if (this.offTrack) {
+      accelLong -= vFwd * 0.9;
+      accelLong -= vFwd * Math.abs(vFwd) * 0.02;
+    }
+    const accelLat = frameFy / mass;
+
+    // integrate body-frame velocities
+    let newVFwd = vFwd + accelLong * h;
+    let newVLat = vLat + accelLat * h;
+    // yaw: moment from the two axle lateral forces
+    const moment = fyF * a - fyR * b;
+    this.yawRate += (moment / this.inertiaY) * h;
+    // yaw damping (tyre scrub + stability control so it is not a spinning top)
+    this.yawRate *= 1 - Math.min(0.9, h * 2.2);
+    this.yaw += this.yawRate * h;
+
+    // recompose the world velocity from the *old* heading (the body has turned,
+    // but momentum is in world space)
+    this.vel.x = fwdX * newVFwd + rightX * newVLat;
+    this.vel.z = fwdZ * newVFwd + rightZ * newVLat;
+    this.pos.x += this.vel.x * h;
+    this.pos.z += this.vel.z * h;
+    this.pos.y = 0;
+
+    // sign-safe: if we crossed zero in a braking step, stop rather than reverse
+    if (vFwd > 0 && newVFwd < 0 && brake > 0) { newVFwd = 0; newVLat *= 0.5; }
+    this.speed = newVFwd;
+    this.slipAngle = Math.atan2(newVLat, Math.max(1.0, Math.abs(newVFwd)));
+    this.lastAccel = accelLong;
+
+    // a drifted car: real slip angle AND real speed, not a magic threshold
+    this.drifting = Math.abs(this.slipAngle) > 0.16 && speed > 6;
+
+    // gearbox selection: shift up near the redline, down near idle
+    const gs = gearboxFor(sp, speedAbs);
+    if (gs.gear > this.gear) this.gear = Math.min(gs.gear, this.gear + 1);
+    else if (gs.gear < this.gear && (rpmNow < sp.redlineRpm * 0.72 || gs.gear === this.gear - 1)) this.gear = gs.gear;
+    this.accumGearRpm = gs.rpm;
+    // expose a normalised rpm for the HUD/audio (0..1 across idle..redline)
+    this.rpm = Math.max(0.02, Math.min(1, (this.accumGearRpm - sp.idleRpm) / (sp.redlineRpm - sp.idleRpm)));
+  }
+
+  private accumGearRpm = 800;
 
   private updateBoostVisuals(dt: number) {
     const b = this.boostAmount;

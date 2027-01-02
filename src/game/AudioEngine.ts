@@ -97,6 +97,10 @@ export interface EngineInput {
   offTrack: boolean;
   /** ground speed m/s for wind/road noise */
   speed: number;
+  /** rear axle slip angle in radians (drives the tyre scrub) */
+  slip?: number;
+  /** 0..1 brake pedal */
+  braking?: number;
 }
 
 export class AudioEngine {
@@ -128,6 +132,7 @@ export class AudioEngine {
   private roadFilter: BiquadFilterNode | null = null;
   private tyreGain: GainNode | null = null;
   private tyreFilter: BiquadFilterNode | null = null;
+  private brakeGain: GainNode | null = null;
 
   private lastGear = 0;
   private shiftCut = 0;
@@ -143,6 +148,25 @@ export class AudioEngine {
   }
 
   get unlocked() { return this.ready; }
+
+  /** options screen "ENGINE + SFX" master — mutes the whole engine graph */
+  private enabled = true;
+  setEnabled(on: boolean) {
+    this.enabled = on;
+    if (!on && this.ctx) {
+      try {
+        const t = this.ctx.currentTime;
+        this.engineGain?.gain.setTargetAtTime(0, t, 0.05);
+        this.windGain?.gain.setTargetAtTime(0, t, 0.05);
+        this.roadGain?.gain.setTargetAtTime(0, t, 0.05);
+        this.tyreGain?.gain.setTargetAtTime(0, t, 0.05);
+        this.boostGain?.gain.setTargetAtTime(0, t, 0.05);
+        this.whineGain?.gain.setTargetAtTime(0, t, 0.05);
+        this.brakeGain?.gain.setTargetAtTime(0, t, 0.05);
+        this.bassGain?.gain.setTargetAtTime(0, t, 0.05);
+      } catch { /* ignore */ }
+    }
+  }
 
   /** the AudioContext this engine is bound to (offline renderers use this) */
   get context(): AudioContext | null { return this.ctx; }
@@ -235,6 +259,9 @@ export class AudioEngine {
       const tyre = mkNoise('bandpass', 1700, 2.4, 0, ctx.destination);
       this.tyreGain = tyre.g;
       this.tyreFilter = tyre.f;
+      // brake pad hiss
+      const brake = mkNoise('bandpass', 2400, 3.2, 0, ctx.destination);
+      this.brakeGain = brake.g;
       // induction whoosh
       const boost = mkNoise('highpass', 2100, 0.8, 0, ctx.destination);
       this.boostSrc = boost.src;
@@ -257,6 +284,7 @@ export class AudioEngine {
   /** call each frame */
   update(dt: number, input: EngineInput) {
     if (!this.ready || !this.ctx || !this.osc1 || !this.osc2 || !this.osc3) return;
+    if (!this.enabled) return;
     const ctx = this.ctx;
     const p = this.profile;
     const t = ctx.currentTime;
@@ -293,10 +321,21 @@ export class AudioEngine {
       this.roadGain.gain.setTargetAtTime(input.speed01 * 0.10 * off, t, 0.08);
     }
     if (this.tyreGain) {
-      const scrub = input.drifting ? 0.5 : Math.abs(input.speed01) < 0.02 ? 0 : 0.03;
-      this.tyreGain.gain.setTargetAtTime(scrub * (input.drifting ? 1 : input.speed01), t, 0.07);
+      // Tyre scrub is driven by the measured slip angle, not by the old
+      // `drifting` flag — that flag could never become true (the lateral
+      // velocity was being zeroed every frame), so the skid sound was silent
+      // forever. slip > ~0.15 rad is a real slide.
+      const slip = Math.abs(input.slip ?? 0);
+      const slide = Math.min(1, Math.max(0, (slip - 0.08) / 0.35));
+      const scrub = slide * 0.55 + Math.abs(input.speed01) * 0.03;
+      this.tyreGain.gain.setTargetAtTime(scrub * (0.3 + Math.abs(input.speed01)), t, 0.06);
     }
     if (this.tyreFilter) this.tyreFilter.frequency.setTargetAtTime(1400 + input.speed01 * 900, t, 0.1);
+
+    // braking: a short hiss/whine from the pads, scaled by how hard we are on them
+    if (this.brakeGain && this.ctx) {
+      this.brakeGain.gain.setTargetAtTime((input.braking ?? 0) * Math.abs(input.speed01) * 0.05, t, 0.05);
+    }
 
     // induction
     const boost = p.induction === 'na' ? 0 : Math.max(0, input.rpm - p.boostAt) / (1 - p.boostAt);

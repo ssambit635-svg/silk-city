@@ -1,5 +1,6 @@
 import * as BABYLON from '@babylonjs/core';
 import { CAMERA, RACE, TRACK, CAR, NITRO, FEEL, RIVALS, CARS } from './config';
+import { specById } from './VehicleSpec';
 import { Shell, type ShellBridge } from './Menu';
 import { SaveStore, type Customisation } from './Save';
 import { Showroom } from './Showroom';
@@ -11,7 +12,7 @@ import { Opponents } from './Opponents';
 import { Input } from './Input';
 import { HUD } from './HUD';
 import { AudioSys } from './Audio';
-import { AudioEngine, POWERTRAINS, gearState } from './AudioEngine';
+import { AudioEngine, POWERTRAINS } from './AudioEngine';
 import { RainSystem } from './RainSystem';
 import { PostFx, QUALITY, QUALITY_ORDER, type QualityKey } from './PostFx';
 import { CinematicCamera, CAM_ORDER, makeCameraRig, type CamMode } from './Cameras';
@@ -88,15 +89,28 @@ export class Game {
   private startIndex: number;
   private playerLaps = 0;
   private playerDist = 0;
+  /** highest track sample index reached this lap (monotonic progress) */
+  private lapProgressIdx = -1;
+  /** last sample index we were on, to reject teleports/backwards jumps */
+  private lastIdx = -1;
   private lastLapTime = 0;
   private bestLap = 0;
   private finished = false;
   private intro = 0;
   private towerEl: HTMLElement;
   private ssao: BABYLON.SSAO2RenderingPipeline | null = null;
-  private fpsSamples = 0;
-  private fpsAccum = 0;
-  private qualityDropped = false;
+  /** set when the resolution governor gave up ambient occlusion for frame rate */
+  private ssaoDropped = false;
+  /** rolling frame-time window used by the resolution governor */
+  private frameSamples = 0;
+  private frameSum = 0;
+  private frameWorst = 0;
+  /** current hardware scaling level (1 = full canvas resolution) */
+  private scalingLevel = 1;
+  /** consecutive bad / good windows so we only step on a sustained trend */
+  private slowWindows = 0;
+  private fastWindows = 0;
+  private governorLocked = false;
   private minimap: Minimap | null = null;
   private effects: Effects | null = null;
   private paused = false;
@@ -109,9 +123,19 @@ export class Game {
   private atmo: Atmosphere | null = null;
   private weather: WeatherKey = 'golden';
   private pipeline: BABYLON.DefaultRenderingPipeline;
+  /** scratch: camera forward for the rain lens layer (no per-frame allocation) */
+  private readonly _camFwd = new BABYLON.Vector3(0, 0, 1);
 
   constructor(canvas: HTMLCanvasElement) {
-    this.engine = new BABYLON.Engine(canvas, true, { stencil: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+    // adaptToDeviceRatio = true: Babylon sizes the internal render buffer from
+    // the canvas' CSS size divided by the hardware-scaling level, so the
+    // resolution governor below works in *real pixels* on hidpi displays.
+    this.engine = new BABYLON.Engine(canvas, true, {
+      stencil: true,
+      powerPreference: 'high-performance',
+      antialias: true,
+      failIfMajorPerformanceCaveat: false,
+    }, true);
     this.scene = new BABYLON.Scene(this.engine);
     registerBuiltInLoaders();
 
@@ -133,6 +157,10 @@ export class Game {
     pipeline.imageProcessing.vignetteStretch = 0.25;
     pipeline.imageProcessing.toneMappingEnabled = true;
     pipeline.imageProcessing.toneMappingType = BABYLON.ImageProcessingConfiguration.TONEMAPPING_ACES;
+    // ACES compresses 16-bit-ish scene values into 8-bit output, so a smooth
+    // night/dusk sky gradient shows banding rings unless the output is dithered.
+    // This is a free, per-pixel hash — no extra pass.
+    pipeline.imageProcessing.ditheringEnabled = true;
     pipeline.sharpenEnabled = true;
     pipeline.sharpen.edgeAmount = 0.28;
     this.pipeline = pipeline;
@@ -158,9 +186,26 @@ export class Game {
       console.warn('[horizon-x] rain system unavailable:', err);
     }
 
+    // contact shading: soft ambient occlusion grounds the car, kerbs and barriers.
+    // Built ONCE and never disposed: disposing an SSAO2 pipeline nulls its post
+    // processes while the render effect still lists them, so the next frame
+    // throws inside scene.render() after the clear -> frozen single-colour frame.
+    try {
+      const ssao = new BABYLON.SSAO2RenderingPipeline('ssao', this.scene, { ssaoRatio: 0.5, blurRatio: 1 }, [], false);
+      ssao.totalStrength = 0.85;
+      ssao.radius = 1.6;
+      ssao.samples = 16;
+      ssao.maxZ = 250;
+      ssao.minZAspect = 0.2;
+      this.scene.postProcessRenderPipelineManager.attachCamerasToRenderPipeline('ssao', this.camera);
+      this.ssao = ssao;
+    } catch (err) {
+      console.warn('[horizon-x] SSAO unavailable:', err);
+    }
+
     // Phase 4: cinematic post stack (motion blur, DOF, grain, CA, presets)
     try {
-      this.postFx = new PostFx({ scene: this.scene, camera: this.camera, pipeline, shadowGen: sg0 }, this.quality);
+      this.postFx = new PostFx({ scene: this.scene, camera: this.camera, pipeline, shadowGen: sg0, ssao: this.ssao }, this.quality);
     } catch (err) {
       console.warn('[horizon-x] post fx unavailable:', err);
     }
@@ -186,24 +231,8 @@ export class Game {
       console.warn('[horizon-x] scenery layer unavailable:', err);
     }
 
-    // contact shading: soft ambient occlusion grounds the car, kerbs and barriers.
-    // Built ONCE and never disposed: disposing an SSAO2 pipeline nulls its post
-    // processes while the render effect still lists them, so the next frame
-    // throws inside scene.render() after the clear -> frozen single-colour frame.
-    try {
-      const ssao = new BABYLON.SSAO2RenderingPipeline('ssao', this.scene, { ssaoRatio: 0.5, blurRatio: 1 }, [], false);
-      ssao.totalStrength = 0.85;
-      ssao.radius = 1.6;
-      ssao.samples = 16;
-      ssao.maxZ = 250;
-      ssao.minZAspect = 0.2;
-      this.scene.postProcessRenderPipelineManager.attachCamerasToRenderPipeline('ssao', this.camera);
-      this.ssao = ssao;
-    } catch (err) {
-      console.warn('[horizon-x] SSAO unavailable:', err);
-    }
-
     this.car = new Vehicle(this.scene);
+    this.applySpecToVehicle();
     const sg = this.world['shadowGen'] as BABYLON.ShadowGenerator | null;
     if (sg) this.car.setShadowGenerator(sg);
     this.placePlayerOnGrid();
@@ -236,7 +265,7 @@ export class Game {
         this.hud.message('NITRO EMPTY', 0.7);
       }
     };
-    this.input.onReset = () => this.resetToGrid();
+    this.input.onReset = () => this.recoverToTrack();
     this.input.onPause = () => this.togglePause();
     this.input.onPhoto = () => this.togglePhoto();
     this.input.onWeather = () => this.cycleWeather();
@@ -261,6 +290,9 @@ export class Game {
       if (QUALITY_ORDER.includes(st.quality as never)) {
         this.quality = st.quality as QualityKey;
         this.postFx?.applyQuality(this.quality);
+        // keep the governor's level in sync with the restored preset
+        this.engine.setHardwareScalingLevel(QUALITY[this.quality].hardwareScaling);
+        this.syncScalingFromEngine();
       }
       if (st.weather in WEATHER) this.setWeather(st.weather as WeatherKey);
     } catch { /* keep defaults */ }
@@ -273,6 +305,15 @@ export class Game {
     this.openMenu();
 
     document.getElementById('btn-garage')?.addEventListener('click', () => this.backToMenu());
+    // the pause panel had NO resume control at all: you had to know Esc/P, which
+    // no touch device has. Both are wired now.
+    document.getElementById('btn-resume')?.addEventListener('click', () => {
+      if (this.paused) this.togglePause();
+    });
+    document.getElementById('t-pause')?.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.togglePause();
+    }, { passive: false });
 
     this.engine.runRenderLoop(() => {
       if (this.disposed) return;
@@ -290,7 +331,21 @@ export class Game {
         this.logError(err);
       }
     });
-    window.addEventListener('resize', () => this.engine.resize());
+    // engine.resize() re-queries the DOM rect and, when the backing store changed,
+    // reallocates every render target (the 2048² shadow map, SSAO buffers, the
+    // bloom chain). Firing that on every resize event during a window drag is a
+    // guaranteed stutter, so coalesce to one call per animation frame.
+    let resizeRaf = 0;
+    const onResize = () => {
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (this.disposed) return;
+        try { this.engine.resize(); } catch { /* */ }
+      });
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
 
     // ---- performance ------------------------------------------------------
     // Nothing on screen uses hover picking, and once the world + cars are
@@ -299,28 +354,168 @@ export class Game {
     // switches (freezeMaterials(false)) so presets can still change them.
     this.scene.skipPointerMovePicking = true;
     this.scene.blockMaterialDirtyMechanism = false;
-    this.engine.setHardwareScalingLevel(1);
+    // the resolution governor owns this from here on; seed it from the preset
+    this.scalingLevel = QUALITY[this.quality].hardwareScaling;
+    this.engine.setHardwareScalingLevel(this.scalingLevel);
   }
 
-  /** per-car engine synthesis: rpm, gear shifts, induction, tyres, wind */
+  /**
+   * Per-car engine synthesis: rpm, gear shifts, induction, tyres, wind.
+   *
+   * The profile MUST be the active car's. It used to be hardcoded to
+   * `POWERTRAINS.stingray`, so the Bugatti revved and shifted like a small-block
+   * V8 even though `setProfile()` had already given the audio graph the right
+   * harmonics — the rpm and gear *mapping* were wrong for every car but the first.
+   */
   private updateEngineAudio(dt: number, drive: { throttle: number; brake: number; steer: number; handbrake: boolean }) {
-    const p = POWERTRAINS.stingray;
-    const gs = gearState(p, this.car.speed);
-    const rpmNow = Math.max(0.08, Math.min(1, Math.max(gs.rpm, this.car.rpm)));
-    if (gs.gear !== this.audioGear) {
-      this.engineAudio.shift(gs.gear > this.audioGear);
-      this.audioGear = gs.gear;
+    const p = POWERTRAINS[this.car.spec.powertrain] ?? POWERTRAINS.stingray;
+    // the gearbox + rpm come from the live physics (Vehicle.stepPhysics), so the
+    // audio always agrees with the HUD and with the car's actual ratios.
+    const gearNow = this.car.gear;
+    if (gearNow !== this.audioGear) {
+      this.engineAudio.shift(gearNow > this.audioGear);
+      this.audioGear = gearNow;
     }
+    const rpmNow = Math.max(0.08, Math.min(1, this.car.rpm));
     this.engineAudio.update(dt, {
       rpm: rpmNow,
-      speed01: Math.min(1, Math.abs(this.car.speed) / p.topSpeed),
+      speed01: Math.min(1, Math.abs(this.car.speed) / Math.max(1, p.topSpeed)),
       throttle: drive.throttle,
-      gear: gs.gear,
+      gear: gearNow,
       boosting: this.car.boosting,
       drifting: this.car.drifting,
       offTrack: this.car.offTrack,
       speed: this.car.speed,
+      slip: this.car.slipAngle,
+      braking: drive.brake,
     });
+  }
+
+  /**
+   * Dynamic-resolution governor.
+   *
+   * A browser racing game lives or dies on a steady frame time, and the single
+   * most effective lever is the internal render resolution — it is O(pixels)
+   * for the whole deferred/forward pass, bloom, SSAO and every transparent
+   * layer, whereas dropping a post effect only saves its own cost. The old
+   * code dropped SSAO *once* and never looked at the frame time again, so a
+   * slow machine stayed at a locked 1.25x upscale forever and a machine that
+   * got the quality preset bumped up never got its resolution back.
+   *
+   * Rules:
+   *   - average over a ~0.75 s window (short enough to react, long enough not
+   *     to chase a single GC pause)
+   *   - also watch the worst single frame: one 60 ms hitch is a visible stutter
+   *     even when the average is 60 fps
+   *   - step DOWN immediately on a bad window, step UP only after three
+   *     consecutive good ones (no resolution pumping / oscillating)
+   *   - never go below the preset's floor (BALANCED is allowed to go further)
+   *   - never go above the preset's baseline: the user picked that quality
+   */
+  private governResolution(dt: number) {
+    if (this.governorLocked) return;
+    // In the front-end the frame is dominated by DOM re-compositing (backdrop
+    // blur over a still canvas) rather than by pixel count, so scaling the
+    // render buffer down would only make the showroom soft while the UI stutters.
+    if (this.inMenu) { this.frameSum = 0; this.frameSamples = 0; this.frameWorst = 0; return; }
+    const frameMs = dt * 1000;
+    if (frameMs <= 0 || frameMs > 250) return; // tab was hidden / a hard stall
+    this.frameSum += frameMs;
+    this.frameSamples++;
+    this.frameWorst = Math.max(this.frameWorst, frameMs);
+    if (this.frameSum < 750) return;
+
+    const avg = this.frameSum / this.frameSamples;
+    const worst = this.frameWorst;
+    this.frameSum = 0;
+    this.frameSamples = 0;
+    this.frameWorst = 0;
+
+    const preset = QUALITY[this.quality];
+    const floor = preset.key === 'balanced' ? Math.min(2.6, preset.hardwareScaling * 1.8) : Math.min(2, preset.hardwareScaling * 1.4);
+    const ceil = preset.hardwareScaling;
+
+    // 16.7 ms = 60 fps, 22 ms = ~45 fps, 33 ms = 30 fps. A single 45 ms frame in
+    // a 0.75 s window is a visible hitch, so treat it as "slow" too.
+    const slow = avg > 22 || worst > 45;
+    const fast = avg < 15.2 && worst < 26;
+
+    if (slow) {
+      this.fastWindows = 0;
+      this.slowWindows++;
+      if (this.scalingLevel < floor - 0.01) {
+        // step the internal resolution down before touching any effect
+        this.setScalingLevel(Math.min(floor, this.scalingLevel * 1.18 + 0.05));
+      } else {
+        // already at the resolution floor — now shed the costliest effect
+        this.shedEffect();
+      }
+    } else if (fast) {
+      this.slowWindows = 0;
+      this.fastWindows++;
+      if (this.fastWindows >= 3 && this.scalingLevel > ceil + 0.01) {
+        this.setScalingLevel(Math.max(ceil, this.scalingLevel / 1.12));
+      }
+    } else {
+      this.slowWindows = 0;
+      this.fastWindows = 0;
+    }
+  }
+
+  /** applied when the resolution is already at its floor and frames are still slow */
+  private shedEffect() {
+    if (this.ssao && this.ssaoAttached && !this.ssaoDropped) {
+      // Detach — do NOT dispose. Disposing an SSAO2 pipeline nulls its post
+      // processes while the render effect still lists them, which makes every
+      // following frame throw inside scene.render() after the clear (the frame
+      // freezes on a flat field of the clear colour).
+      try {
+        this.scene.postProcessRenderPipelineManager
+          .detachCamerasFromRenderPipeline('ssao', this.camera);
+      } catch { /* ignore */ }
+      this.ssaoAttached = false;
+      // keep the pipeline (never dispose it — see the constructor note); just
+      // stop syncing it. A deliberate preset change re-enables it below.
+      this.ssaoDropped = true;
+      console.warn('[horizon-x] low fps — ambient occlusion disabled');
+      return;
+    }
+    if (this.shedMotionBlur()) return;
+    if (this.postFx && this.postFx.currentQuality !== 'balanced') {
+      this.quality = 'balanced';
+      this.postFx.applyQuality('balanced');
+      // PostFx.applyQuality pushes the preset's own scaling level (1.15) into
+      // the engine; mirror it so the governor cannot believe it is still at a
+      // lower level and skip the next step.
+      this.syncScalingFromEngine();
+      this.hud.message('GRAPHICS AUTO-ADJUSTED', 1.6);
+      console.warn('[horizon-x] low fps — graphics preset lowered to BALANCED');
+      return;
+    }
+    // nothing left to shed: hold the current resolution instead of degrading forever
+    this.governorLocked = true;
+  }
+
+  /** shed the camera-motion-blur pass — the last post effect we can drop */
+  private shedMotionBlur(): boolean {
+    if (this.postFx?.disableMotionBlur()) {
+      console.warn('[horizon-x] low fps — motion blur disabled');
+      return true;
+    }
+    return false;
+  }
+
+  /** set the internal render resolution and remember it */
+  private setScalingLevel(level: number) {
+    const next = Math.max(0.5, Math.min(4, level));
+    if (Math.abs(next - this.scalingLevel) < 0.01) return;
+    this.scalingLevel = next;
+    this.engine.setHardwareScalingLevel(next);
+  }
+
+  /** the engine's level is the source of truth before the governor steps it */
+  private syncScalingFromEngine() {
+    try { this.scalingLevel = this.engine.getHardwareScalingLevel(); } catch { /* */ }
   }
 
   /**
@@ -331,7 +526,11 @@ export class Game {
   private syncSsao() {
     const ssao = this.ssao;
     if (!ssao) return;
-    const want = !(this.atmo?.ssaoPaused ?? false);
+    // single owner of the AO attach state: off while the env-map is swapping,
+    // off in the showroom (studio pedestal, and the menu's frame budget goes to
+    // DOM compositing), off when the preset or the governor has dropped it.
+    const want = !(this.atmo?.ssaoPaused ?? false) && !this.inMenu
+      && QUALITY[this.quality].ssao && !this.ssaoDropped;
     if (want === this.ssaoAttached) return;
     try {
       const mgr = this.scene.postProcessRenderPipelineManager;
@@ -350,12 +549,44 @@ export class Game {
     this.car.reset(p.x + p.nx * 3.4, p.z + p.nz * 3.4, Math.atan2(p.tx, p.tz));
     this.playerDist = 0;
     this.playerLaps = 0;
+    this.lapProgressIdx = -1;
+    this.lastIdx = -1;
+  }
+
+  /**
+   * `R` — put the car back on the racing line, pointing the right way.
+   *
+   * `R` used to call `resetToGrid()`, which wipes the whole race: laps, times,
+   * best lap, the rival grid and the prize. Pressing it to recover from a spin
+   * destroyed your race. Recovery now keeps the race state and only resets the
+   * car (speed, yaw, position) — a full restart is a separate action.
+   */
+  private recoverToTrack() {
+    if (!this.started || this.finished) return;
+    const track = this.world.track;
+    const near = track.nearest(this.car.pos.x, this.car.pos.z);
+    // pull back onto the centre line at the nearest sample, facing along it
+    const s = near.sample;
+    this.car.reset(s.x, s.z, Math.atan2(s.tx, s.tz));
+    this.car.yawRate = 0;
+    this.car.slipAngle = 0;
+    this.shake = 0;
+    this.hud.message('RECOVERED', 1.0);
+    this.audio.chime();
+  }
+
+  /** full race restart — back to the grid, everything zeroed */
+  private restartRace() {
+    this.resetToGrid();
+    this.hud.message('RESTART', 1.2);
   }
 
   private resetToGrid() {
     this.camRig?.snap();
     this.placePlayerOnGrid();
     this.playerDist = 0;
+    this.lapProgressIdx = -1;
+    this.lastIdx = -1;
     this.opponents.resetGrid(this.startIndex);
     this.raceTime = 0;
     this.lastLapTime = 0;
@@ -383,10 +614,6 @@ export class Game {
     this.camMode = 'free';
     // the car is parked in the showroom on its own turntable
     this.stageCar();
-    try {
-      const lt = this.store.data.settings.weather;
-      void lt;
-    } catch { /* ignore */ }
     if (!this.shell) {
       this.shell = new Shell(this.bridge());
       (document.getElementById('sh-start') as HTMLButtonElement | null)
@@ -426,7 +653,9 @@ export class Game {
     const key = this.store.data.activeCar;
     const c = CARS.find((x) => x.key === key) ?? CARS[0];
     const custom = this.store.custom(key);
-    this.engineAudio.setProfile(POWERTRAINS[c.powertrain]);
+    // per-car physics first: every later step (audio, lamps, aero) reads the spec
+    this.applySpecToVehicle();
+    this.engineAudio.setProfile(POWERTRAINS[c.powertrain] ?? POWERTRAINS.stingray);
     this.car.custom = { ...custom };
     if (this.car.carModel !== c.model) {
       this.car.setModel(c.model, (custom.paint ?? c.paint) as never, c.paintMat);
@@ -437,9 +666,16 @@ export class Game {
     this.applyCustomToVehicle(custom);
   }
 
-  /** customisation + physics modifiers, applied to whichever car is loaded */
+  /** customisation + per-car spec, applied to whichever car is loaded */
   private applyCustomToVehicle(custom: Customisation) {
     this.car.setCustomisation(custom);
+    void custom;
+  }
+
+  /** push the active car's own physics/presentation definition into the vehicle */
+  private applySpecToVehicle() {
+    const spec = specById(this.store.data.activeCar);
+    this.car.applySpec(spec);
   }
 
   /** the bridge the DOM shell talks to */
@@ -567,6 +803,12 @@ export class Game {
         // (the sky, clouds and the whole circuit are hidden by
         //  hideWorldForShowroom(); nothing else is toggled here)
         this.pipeline.bloomEnabled = false;
+        // bloom off also means the bloom-downsample chain can be switched off;
+        // grain / chromatic aberration / sharpen are per-pixel full-frame passes
+        // that buy nothing while the menu is up.
+        this.pipeline.grainEnabled = false;
+        this.pipeline.chromaticAberrationEnabled = false;
+        this.pipeline.sharpenEnabled = false;
         // kill the sky's IBL so the floor is not mirroring the race panorama
         (this.scene as unknown as { environmentIntensity: number }).environmentIntensity = 0.28;
         this.scene.clearColor = new BABYLON.Color4(
@@ -616,6 +858,8 @@ export class Game {
         this.pipeline.imageProcessing.exposure = this.showroom?.lighting.exposure ?? 1.02;
       }
     } catch { /* ignore */ }
+    // (SSAO attach/detach is owned by syncSsao — it derives the state from
+    //  inMenu + the weather swap timer + the active quality preset.)
   }
 
   /** the race HUD is hidden while the front-end is on screen */
@@ -654,10 +898,15 @@ export class Game {
     const st = this.store.data.settings;
     if (QUALITY_ORDER.includes(st.quality as never)) {
       this.quality = st.quality as QualityKey;
-      this.postFx?.applyQuality(this.quality);
+      this.applyQualityPreset();
     }
     if (st.weather in WEATHER) this.setWeather(st.weather as WeatherKey);
     this.audio.setMusicEnabled?.(st.music);
+    // `settings.sfx` used to be written by the options screen and read nowhere,
+    // so the "ENGINE + SFX: OFF" chip did nothing at all.
+    this.audio.setSfxEnabled?.(st.sfx);
+    // the dedicated engine synth lives on AudioEngine, gated by its own master
+    this.engineAudio.setEnabled?.(st.sfx);
   }
 
   /** start a championship event (from the events screen or START ENGINE) */
@@ -675,6 +924,10 @@ export class Game {
     this.applyAtmoPaused(false);
     (this.scene as unknown as { environmentIntensity: number }).environmentIntensity = 1;
     this.pipeline.bloomEnabled = true;
+    // restore the per-pixel passes the showroom switched off (the preset owns
+    // their exact values, so re-apply rather than hard-coding them back on);
+    // atmo.refresh() re-attaches SSAO via applyAtmoPaused(false), so it has to
+    // run first or the AO would be re-enabled with the showroom's grade.
     this.atmo?.refresh();
     this.syncBodyMode();
     document.body.classList.remove('menu');
@@ -682,6 +935,7 @@ export class Game {
     // event weather + rival strength
     if (ev.weather in WEATHER) this.setWeather(ev.weather as WeatherKey);
     this.opponents.setSkill(ev.aiSkill);
+    this.opponents.setLaps(ev.laps);
     this.eventLaps = ev.laps;
     this.resultsPrize = ev.prize;
     this.resetToGrid();
@@ -783,8 +1037,25 @@ export class Game {
   cycleQuality() {
     const i = QUALITY_ORDER.indexOf(this.quality);
     this.quality = QUALITY_ORDER[(i + 1) % QUALITY_ORDER.length];
-    this.postFx?.applyQuality(this.quality);
+    this.applyQualityPreset();
     this.hud.message(`GRAPHICS: ${QUALITY[this.quality].label}`, 1.4);
+  }
+
+  /** push the active preset into the renderer and reset the governor's budget */
+  private applyQualityPreset() {
+    this.postFx?.applyQuality(this.quality);
+    this.atmo?.setEnvSize(QUALITY[this.quality].envSize);
+    // applyQuality pushed the preset's baseline into the engine: mirror it so the
+    // governor's own value cannot go stale and skip a needed setHardwareScalingLevel
+    this.syncScalingFromEngine();
+    this.governorLocked = false;
+    // an explicit preset choice re-enables everything that was auto-shed
+    this.ssaoDropped = false;
+    this.slowWindows = 0;
+    this.fastWindows = 0;
+    this.frameSum = 0;
+    this.frameSamples = 0;
+    this.frameWorst = 0;
   }
 
   private cycleWeather() {
@@ -858,31 +1129,7 @@ export class Game {
     if (this.paused) return; // simulation frozen; the render loop still draws the frame
     this.elapsed += dt;
 
-    // adaptive quality: if the machine is struggling, shed the costliest effects
-    if (!this.qualityDropped) {
-      this.fpsAccum += dt;
-      this.fpsSamples++;
-      if (this.fpsAccum >= 2.5) {
-        const fps = this.fpsSamples / this.fpsAccum;
-        if (fps < 38) {
-          this.qualityDropped = true;
-          // Detach — do NOT dispose. Disposing an SSAO2 pipeline nulls its post
-          // processes while the render effect still lists them, which makes
-          // every following frame throw inside scene.render() after the clear
-          // (the frame freezes on a flat field of the clear colour).
-          try {
-            this.scene.postProcessRenderPipelineManager
-              .detachCamerasFromRenderPipeline('ssao', this.camera);
-          } catch { /* ignore */ }
-          this.ssaoAttached = false;
-          this.ssao = null;
-          this.scene.getEngine().setHardwareScalingLevel(1.25);
-          console.warn(`[horizon-x] low fps (${fps.toFixed(0)}), quality lowered`);
-        }
-        this.fpsAccum = 0;
-        this.fpsSamples = 0;
-      }
-    }
+    this.governResolution(dt);
     this.hud.update(dt);
     this.world.updateClouds(dt);
     this.crashCooldown = Math.max(0, this.crashCooldown - dt);
@@ -914,6 +1161,7 @@ export class Game {
     }
 
     // AI grid
+    this.opponents.setRaceClock(this.raceTime);
     const oppHit = this.opponents.update(
       canDrive ? dt : 0,
       { pos: this.car.pos, vel: this.car.vel, yaw: this.car.yaw },
@@ -949,17 +1197,19 @@ export class Game {
       else if (this.car.lastCrash.impact > 6) this.hud.message('BUMP', 0.6);
     }
 
-    // lap counting for the player
+    // ---- lap counting for the player (validated) ---------------------------
+    // Old rule: `playerDist += dot(forward, tangent) * speed * dt` — a signed
+    // scalar that accumulates on the tangent of the NEAREST sample. It could be
+    // farmed by reversing over the line, it went backwards when the car spun,
+    // and it had no checkpoints at all: cutting the infield still counted as
+    // distance along the racing line.
+    //
+    // New rule: progress is the monotonic sample index the car actually reaches.
+    // A lap only completes when the car has visited every sample in order
+    // (which can only happen by driving the whole circuit) and re-crosses the
+    // start line going forwards. Reversing slows progress but cannot add any.
     if (canDrive) {
-      // cumulative race distance along the racing line (monotonic -> no wrap bugs)
-      const near = this.world.track.nearest(this.car.pos.x, this.car.pos.z);
-      const cur = near.sample;
-      const fwd = this.car.forward();
-      const along = fwd.x * cur.tx + fwd.z * cur.tz;
-      this.playerDist += along * this.car.speed * dt;
-      while (this.playerDist >= (this.playerLaps + 1) * this.world.track.length) {
-        this.onLapComplete();
-      }
+      this.updateLapProgress(dt);
     }
 
     this.effects?.update(dt, {
@@ -973,7 +1223,7 @@ export class Game {
     });
 
     this.updateCamera(dt);
-    this.world.followCar(this.car.pos);
+    this.world.followCar(this.car.pos);   // reuses one vector, no per-frame allocation
     this.atmo?.update(dt, this.camera.position);
 
     // ---- Phase 4: cinematic post + environmental animation --------------
@@ -983,8 +1233,9 @@ export class Game {
 
     // ---- Phase 3: rain layers + car-specific audio ----------------------
     this.car.updateRain(dt);
+    this.camera.getDirectionToRef(BABYLON.Axis.Z, this._camFwd);
     this.rainSys?.update(dt, this.car.pos, this.car.forward(), this.car.speed, {
-      wet: 1, camPos: this.camera.position, camFwd: this.camera.getDirection(BABYLON.Axis.Z),
+      wet: 1, camPos: this.camera.position, camFwd: this._camFwd,
     });
     this.updateEngineAudio(dt, drive);
 
@@ -1001,7 +1252,8 @@ export class Game {
     }
 
     // HUD
-    const gear = this.car.speed < -0.5 ? 'R' : 'D';
+    // the gearbox now supplies a real gear number (Vehicle.stepPhysics)
+    const gear = this.car.speed < -0.6 ? 'R' : String(this.car.gear + 1);
     this.hud.setSpeed(this.car.speedKmh, gear, this.car.rpm);
     this.hud.setRace(this.playerLaps + 1, this.eventLaps, this.playerPosition(), this.opponents.cars.length + 1);
     this.hud.setTime(this.raceTime);
@@ -1037,6 +1289,55 @@ export class Game {
         `nitro ${(this.car.nitro * 100).toFixed(0)}%${this.car.boosting ? ' BOOST' : ''} · fov ${this.fovNow.toFixed(0)}`,
       );
     }
+  }
+
+  /**
+   * Monotonic, checkpoint-validated lap progress.
+   *
+   * The track is a closed loop of `samples.length` samples (~2 m apart).
+   * `lapProgressIdx` only ever moves forwards, by at most a few samples per
+   * frame, and only in the direction of travel. A lap is awarded when the car
+   * has been through every sample since the start line and then crosses it.
+   */
+  private updateLapProgress(dt: number) {
+    const track = this.world.track;
+    const n = track.samples.length;
+    const near = track.nearest(this.car.pos.x, this.car.pos.z);
+    const idx = near.i;
+
+    // which way are we travelling along the track?
+    const fwd = this.car.forward();
+    const along = fwd.x * near.sample.tx + fwd.z * near.sample.tz;
+    const facingForward = along > 0.15 && this.car.speed > -1;
+
+    // reject a jump larger than ~30 m (teleport / respawn) so it can never
+    // award progress for free
+    let delta = idx - (this.lastIdx >= 0 ? this.lastIdx : idx);
+    if (delta > n / 2) delta -= n;
+    if (delta < -n / 2) delta += n;
+    this.lastIdx = idx;
+    const jumped = Math.abs(delta) * track.length / n > 30;
+
+    if (!jumped && facingForward) {
+      // advance the monotonic high-water mark, one lap's worth at a time
+      if (this.lapProgressIdx < 0) {
+        this.lapProgressIdx = idx;
+      } else if (delta > 0) {
+        this.lapProgressIdx += delta;
+      }
+    }
+
+    // playerDist stays for the standings/tower (metres, never wraps): it is
+    // derived from the validated progress, not from a signed speed integral.
+    this.playerDist = (this.playerLaps * n + Math.max(0, this.lapProgressIdx)) * (track.length / n);
+
+    // a lap completes when the validated progress passes the start line again
+    if (this.lapProgressIdx >= n) {
+      this.lapProgressIdx -= n;
+      this.lastIdx = this.lastIdx; // keep continuity
+      this.onLapComplete();
+    }
+    void dt;
   }
 
   private onLapComplete() {

@@ -111,6 +111,16 @@ export class Opponents {
     };
   }
 
+  /** how many laps this event is — rivals must finish at the EVENT distance */
+  private eventLaps = RACE.laps;
+  setLaps(laps: number) {
+    this.eventLaps = Math.max(1, Math.round(laps));
+  }
+
+  /** the race clock, so a finish records a real time instead of 0 */
+  private raceClock = 0;
+  setRaceClock(t: number) { this.raceClock = t; }
+
   /** event difficulty: scales every rival's pace multiplier */
   setSkill(mul: number) {
     for (const car of this.cars) car.skill = Math.max(0.6, Math.min(1.25, car.baseSkill * mul));
@@ -286,9 +296,12 @@ export class Opponents {
           car.speed *= 0.72;
           car.off = side * limit;
         }
-        if (!car.finished && car.dist >= RACE.laps * track.length) {
+        // NOTE: this used to compare against the global RACE.laps (3) so in the
+        // 5-, 4- and 6-lap events every rival was already "finished" by lap 4.
+        if (!car.finished && car.dist >= this.eventLaps * track.length) {
           car.finished = true;
-          car.finishTime = 0;
+          // record the real finish time from the race clock (was always 0)
+          car.finishTime = this.raceClock;
         }
       }
 

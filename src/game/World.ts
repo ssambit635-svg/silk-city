@@ -54,15 +54,47 @@ export class World {
     this.buildGrandstands();
     this.buildTracksideDetails();
     this.sunLight = scene.getLightByName('sun') as BABYLON.DirectionalLight;
+    this.registerWorldShadows();
   }
 
-  /** move the sun's shadow frustum with the car so shadows stay crisp */
+  /**
+   * World shadow casters.
+   *
+   * Until now only the cars were registered with the shadow generator, so the
+   * track, the barriers, the fences, the trees, the grandstands and the gantry
+   * all cast nothing: at golden hour a 14 m tall gantry produced no shadow, and
+   * the cars' shadows fell onto a completely unshadowed road. The shadow map is
+   * a fixed 2048² and the sun frustum follows the car, so the whole visible set
+   * has to be in the render list — it is the depth pass that pays for it, and
+   * the blur kernel is what makes that expensive, which the quality preset now
+   * scales (see PostFx.applyQuality).
+   */
+  private registerWorldShadows() {
+    const sg = this.shadowGen;
+    if (!sg) return;
+    // Only meshes that can actually reach the shadow frustum and that have
+    // meaningful silhouette: skip the 1 m dashes, the loose gravel, the ridge
+    // ring and the sky.
+    const skip = /ridge|sky|cloud|ground$|dash|pebble|sunDisc|mount/i;
+    let n = 0;
+    for (const m of this.scene.meshes) {
+      if (m.getClassName() !== 'Mesh') continue; // source meshes only; instances follow
+      if (skip.test(m.name)) continue;
+      if (m.material && (m.material as BABYLON.StandardMaterial).disableLighting) continue;
+      if (!m.isEnabled() && !/treeTrunk|treeLeaf|bush/.test(m.name)) continue;
+      try { sg.addShadowCaster(m, false); n++; } catch { /* */ }
+    }
+    // the instanced trees/bushes: registering the *source* mesh covers its instances
+    for (const m of [this.scene.getMeshByName('treeTrunk'), this.scene.getMeshByName('treeLeaf'), this.scene.getMeshByName('bush')]) {
+      if (m) { try { sg.addShadowCaster(m, false); } catch { /* */ } }
+    }
+  }
+
+  /** move the sun (and with it the shadow frustum) with the car so shadows stay crisp */
   followCar(pos: BABYLON.Vector3) {
     if (!this.sunLight) return;
     const d = this.sunDir;
     this.sunLight.position.set(pos.x + d.x * 120, 120 + d.y * 60, pos.z + d.z * 120);
-    this.sunLight.shadowMinZ = 1;
-    this.sunLight.shadowMaxZ = 320;
   }
 
   addShadowCaster(mesh: BABYLON.AbstractMesh) {
@@ -97,6 +129,10 @@ export class World {
     sg.useKernelBlur = true;
     sg.blurKernel = 24;
     sg.darkness = 0.24;
+    // NOTE: the shadow map is re-rendered every frame on purpose — the sun
+    // follows the car, so the shadow projection matrix changes every frame and
+    // a stale map makes the shadows slide off the cars. Cost is controlled with
+    // map size + blur kernel instead (see PostFx.applyQuality).
     this.shadowGen = sg;
 
     // NOTE: the sky dome, sun disc, clouds, fog, IBL and colour grade are all

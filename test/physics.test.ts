@@ -6,6 +6,7 @@ import { migrate, DEFAULT_CUSTOM, type Customisation } from '../src/game/Save';
 import { DEALERSHIP, EVENTS } from '../src/game/Catalog';
 import { SHOWROOM_PRESETS } from '../src/game/Showroom';
 import { Track } from '../src/game/Track';
+import { VEHICLE_SPECS, SPEC_BY_ID, gearboxFor } from '../src/game/VehicleSpec';
 
 let failures = 0;
 let passes = 0;
@@ -249,6 +250,31 @@ console.log(failures === 0 ? `physics: ALL PASS (${passes})` : `physics: ${failu
   check('part prices are sane', partOption('spoiler', 'race').price > partOption('spoiler', 'lip').price);
 }
 
+
+
+
+// --- per-car specs: the dealership is no longer a skin (Phase 3/4 regression) ---
+check('every car has its own spec', VEHICLE_SPECS.length === 4 && new Set(VEHICLE_SPECS.map((v) => v.id)).size === 4);
+const masses = new Set(VEHICLE_SPECS.map((v) => v.mass));
+check('masses are distinct', masses.size === 4, [...masses].join(' / '));
+const tops = new Set(VEHICLE_SPECS.map((v) => v.topSpeedKmh));
+check('top speeds are distinct', tops.size === 4);
+check('the Atlantic is the lightest-power... no, the most powerful', SPEC_BY_ID.bugatti.powerHp > SPEC_BY_ID.stingray.powerHp);
+check('the Car-X is the lightest', SPEC_BY_ID.carx.mass < SPEC_BY_ID.stingray.mass && SPEC_BY_ID.carx.mass < SPEC_BY_ID.bugatti.mass);
+check('every car has a gearbox', VEHICLE_SPECS.every((v) => v.gears.length >= 6 && v.finalDrive > 2 && v.finalDrive < 5));
+check('gear ratios fall monotonically', VEHICLE_SPECS.every((v) => v.gears.every((g, i) => i === 0 || g < v.gears[i - 1])));
+check('gearbox picks a higher gear with speed', gearboxFor(SPEC_BY_ID.stingray, 10).gear < gearboxFor(SPEC_BY_ID.stingray, 55).gear);
+check('gearbox rpm stays in range', (() => {
+  for (const v of VEHICLE_SPECS) for (const sp of [0, 5, 20, 50, 80, 110]) {
+    const g = gearboxFor(v, sp);
+    if (g.rpm < v.idleRpm - 1 || g.rpm > v.redlineRpm + 1) return false;
+  }
+  return true;
+})());
+check('tyre grip is physical (1.1-1.5 mu)', VEHICLE_SPECS.every((v) => v.muTyre >= 1.1 && v.muTyre <= 1.5));
+check('downforce and drag are non-negative', VEHICLE_SPECS.every((v) => v.dragK > 0 && v.downK >= 0));
+check('every car has a wheel rig status', VEHICLE_SPECS.every((v) => v.wheelRig === 'rigged' || v.wheelRig === 'welded'));
+check('only the corvette is rigged (assets checked)', VEHICLE_SPECS.filter((v) => v.wheelRig === 'rigged').map((v) => v.id).join() === 'stingray');
 
 console.log(`\nphysics: ${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes})`);
 process.exit(failures === 0 ? 0 : 1);
